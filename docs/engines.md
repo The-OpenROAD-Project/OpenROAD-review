@@ -37,19 +37,34 @@ against the stage's schema.
 
 ## agy
 
-Each stage is one `agy -p` run of Google's Antigravity CLI (`src/core/agy.ts`):
+Each stage is one `agy -p` run of Google's Antigravity CLI (`src/core/agy.ts`),
+set up to match what pi's agents can do:
 
-- **Checkouts.** The engine checks out the change's head and base as two detached
-  worktrees in the temp dir. Head is agy's workspace; base is added with `--add-dir`.
-  Both are removed after the review.
-- **Tools.** agy uses its own file tools (`view_file`, `grep_search`, `find_by_name`,
-  `list_dir`). The terminal is denied (`permissions.deny: ["command(*)"]`): headless
-  agy cannot ask for permission, so a command that is merely not allowed ends the run
-  with no output, while a denied one is refused and the agent carries on.
-- **What it can't do.** agy gets no git history (no log, blame or show), where pi's
-  lanes have it. Bare tool names are not honoured as deny rules in agy 1.5.12, so agy
-  can still use its web tools. The prompt says not to, and the per-tool counts show it
-  if it does.
+| | pi | agy |
+|---|---|---|
+| Read code at head and base | `read_file`, `grep`, `find_files`, `list_dir` on git objects | `view_file`, `grep_search`, `find_by_name`, `list_dir` on two checkouts |
+| History | `git_log`, `git_show`, `git_blame` | `git log/show/diff/blame/grep` in the terminal, nothing else |
+| The change's commit messages | hidden outside the goal lane | hidden: the head checkout is a synthetic commit |
+| Write, run, network | none | none, except agy's web tools (see below) |
+| Billing | `GEMINI_API_KEY` | `GEMINI_API_KEY` (`modelProvider: "gemini"`) |
+
+- **Checkouts.** The engine checks out base and a synthetic head commit (head's
+  tree on top of base, message "Change under review") as two detached worktrees in
+  the temp dir. Head is agy's workspace and base is added with `--add-dir`. Both are
+  removed after the review.
+- **Git.** One permission rule, `command(regex:…)` from `src/core/agy-git.ts`,
+  allows `git log|show|diff|blame|grep` with an allow-list of options. Options that
+  write files or run programs (`--output`, `-O`, `--ext-diff`, `--textconv`) don't
+  match, nor do options that reach past the two revisions (`--all`, `--branches`).
+  agy's own check refuses shell operators. `tests/agy-git.test.ts` holds the
+  allowed and refused cases.
+- **Refusals.** Headless agy can't ask for permission, so a command outside the
+  rule ends the run with no output. The engine resumes the same conversation, quotes
+  the refused command and what is allowed, and asks the agent to continue. A stage
+  gets up to four such retries.
+- **Web.** Bare tool names are not honoured as deny rules in agy 1.5.12, so agy can
+  still use its web tools. The prompt says not to, and the per-tool counts show it if
+  it does.
 - **Task file.** The stage's prompt and task go in a file that agy is told to read,
   because Windows caps a command line at 32k characters and agy 1.5.12 does not read
   a plain-text prompt from stdin.
@@ -59,9 +74,10 @@ Each stage is one `agy -p` run of Google's Antigravity CLI (`src/core/agy.ts`):
   two times.
 - **Model.** `google/gemini-4-neon` with `thinking: high` becomes agy's `gemini-4-neon-high`.
   Run `agy update` if `agy models` doesn't list it.
-- **Billing.** agy bills through the signed-in Google account, not per token. The
-  reported cost is the token counts at the model's API list price, computed the same
-  way as for pi.
+- **Billing and cost.** Both engines bill the Gemini API key. The reported cost is the
+  token counts at the model's API list price, computed the same way for both. agy
+  sends about 21k tokens of its own system prompt on every turn, and the runs so far
+  show no cache reads.
 
 ## Solo mode
 
