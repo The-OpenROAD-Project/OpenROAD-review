@@ -26,7 +26,7 @@ Usage:
 Options:
   --repo-path <dir>    local clone of the repo (or OR_REVIEW_REPO_PATH, or repo_path in config)
   --profile <name|dir> review profile (default openroad)
-  --model <p/id>       one model for every stage, e.g. google/gemini-4-argon (or OR_REVIEW_MODEL)
+  --model <p/id>       one model for every stage, e.g. google/gemini-4-neon (or OR_REVIEW_MODEL)
   --concurrency <n>    agent sessions in flight (default 4)
   --cases <file>       benchmark cases (default bench/<profile>/cases.json)
   --json               print findings.json to stdout instead of the summary
@@ -166,7 +166,20 @@ async function main(argv: string[]): Promise<number> {
 	return 0;
 }
 
+// If the event loop drains while a review is still awaiting, the runtime lost
+// track of a pending request. Say so instead of exiting 0 with no output.
+let finished = false;
+process.on("beforeExit", () => {
+	if (!finished) die("the run stopped before finishing (event loop drained while waiting on a model request); rerun it");
+});
+
 main(process.argv.slice(2)).then(
-	(code) => process.exit(code),
-	(err) => die(err instanceof Error ? err.message : String(err)),
+	(code) => {
+		finished = true;
+		process.exit(code);
+	},
+	(err) => {
+		finished = true;
+		die(err instanceof Error ? err.message : String(err));
+	},
 );

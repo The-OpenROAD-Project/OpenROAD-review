@@ -21,7 +21,7 @@ import { submitTool } from "./tools.ts";
 export type ThinkingLevel = "off" | "low" | "medium" | "high";
 
 export interface ModelChoice {
-	/** "provider/model-id", e.g. "google/gemini-4-argon" */
+	/** "provider/model-id", e.g. "google/gemini-4-neon" */
 	model: string;
 	thinking: ThinkingLevel;
 }
@@ -56,7 +56,12 @@ let runtime: Promise<ModelRuntime> | undefined;
 export function modelRuntime(): Promise<ModelRuntime> {
 	runtime ??= (async () => {
 		const piDir = join(OR_REVIEW_HOME, "pi");
-		const rt = await ModelRuntime.create({ authPath: join(piDir, "auth.json"), modelsPath: join(piDir, "models.json") });
+		// The bundled catalog lags new models (gemini-4-neon is only in the online one), so refresh it.
+		const rt = await ModelRuntime.create({
+			authPath: join(piDir, "auth.json"),
+			modelsPath: join(piDir, "models.json"),
+			allowModelNetwork: true,
+		});
 		const keys: Record<string, string | undefined> = {
 			google: process.env.GEMINI_API_KEY,
 			anthropic: process.env.ANTHROPIC_API_KEY,

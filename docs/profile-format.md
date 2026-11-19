@@ -41,6 +41,9 @@ profiles/<name>/
 - `lanes[].hint_paths` are globs. A lane whose globs match no changed file is
   still offered to the planner, which may run it anyway; the globs are a hint,
   not a filter.
+- `path_aliases` (optional) maps an old path prefix to the current one, e.g.
+  `{ "src/": "openroad/" }`, so `hint_paths` and note `paths` written for
+  today's layout also match revisions from before a directory move.
 - `exclude_from_diff` drops files from the diff the lanes are shown (golden
   outputs, large test inputs). They stay listed by name and readable through
   the tools.
@@ -71,7 +74,18 @@ Notes…
 ```
 
 A note is included in every lane's and verifier's prompt when any changed
-file matches one of its `paths`. Notes hold what the code cannot show:
+file matches one of its `paths`, or when an added or removed line mentions one
+of its `symbols` (whole-word match). Symbols reach the mistakes other modules
+make with a module's API: an rsz change that opens an
+`IncrementalParasiticsGuard` gets the est notes.
+
+```markdown
+---
+title: est (parasitics estimation)
+paths: ["openroad/est/**"]
+symbols: ["IncrementalParasiticsGuard", "estimateParasitics"]
+---
+``` Notes hold what the code cannot show:
 invariants, ownership rules, conventions, past mistakes. They are short (aim
 for under 150 lines) and state facts a reviewer can check in the source.
 

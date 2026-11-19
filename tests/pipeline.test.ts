@@ -34,7 +34,7 @@ function stageOf(ctx: string): string {
 	return lane ? `lane:${lane[1]}` : "unknown";
 }
 
-function respond(stage: string, rejectedBefore: boolean) {
+function respond(stage: string, rejectedBefore: boolean): Parameters<typeof fauxToolCall>[1] {
 	switch (stage) {
 		case "plan":
 			// First attempt names a lane that does not exist, to exercise the rejection loop.

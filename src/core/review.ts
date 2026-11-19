@@ -14,7 +14,7 @@ import type { TSchema } from "typebox";
 import { RepoView } from "../source/repo-view.ts";
 import type { ResolvedTarget } from "../source/target.ts";
 import { type ModelChoice, pool, runStage, type StageEvent, type StageRun, type StageSpec } from "./agent.ts";
-import { ENGINE_PROMPTS_DIR, type Profile, matchesAny, notesFor } from "./profile.ts";
+import { ENGINE_PROMPTS_DIR, type Profile, matchesAny, matchesProfileGlobs, notesFor } from "./profile.ts";
 import {
 	type Concern,
 	DeepCheckOutput,
@@ -98,7 +98,8 @@ export async function review(input: ReviewInput): Promise<ReviewOutput> {
 	};
 
 	// Shared context.
-	const notes = notesFor(profile, target.files);
+	const diff = await view.diff(undefined, profile.excludeFromDiff);
+	const notes = notesFor(profile, target.files, diff);
 	const guidance = [
 		"# Project guidance",
 		profile.core,
@@ -107,7 +108,6 @@ export async function review(input: ReviewInput): Promise<ReviewOutput> {
 		...(notes.length ? ["# Module notes", ...notes.map((n) => `## ${n.title}\n\n${n.body}`)] : []),
 	].join("\n\n");
 	const system = `${fill(prompt("system.md"), { project: profile.repo })}\n\n${guidance}`;
-	const diff = await view.diff(undefined, profile.excludeFromDiff);
 	const fileList = target.files
 		.map((f) => (matchesAny(profile.excludeFromDiff, f) ? `${f} (not inlined: test data or golden output)` : f))
 		.join("\n");
@@ -130,7 +130,7 @@ export async function review(input: ReviewInput): Promise<ReviewOutput> {
 	const laneIds = profile.lanes.map((l) => l.id);
 	const laneCatalog = profile.lanes
 		.map((l) => {
-			const hit = target.files.filter((f) => matchesAny(l.hint_paths, f));
+			const hit = target.files.filter((f) => matchesProfileGlobs(profile, l.hint_paths, f));
 			return `- \`${l.id}\` (${l.title}): ${l.summary}${hit.length ? ` Hint paths match: ${hit.slice(0, 5).join(", ")}.` : ""}`;
 		})
 		.join("\n");

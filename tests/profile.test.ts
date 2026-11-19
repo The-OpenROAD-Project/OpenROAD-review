@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { REPO_ROOT } from "../src/cli/config.ts";
-import { hygieneCheckIds, loadProfile, notesFor } from "../src/core/profile.ts";
+import { canonicalPath, hygieneCheckIds, loadProfile, notesFor } from "../src/core/profile.ts";
 import { fill } from "../src/core/review.ts";
 import { FIXTURE_PROFILE } from "./helpers.ts";
 
@@ -21,6 +21,22 @@ describe("profile", () => {
 		const p = loadProfile(FIXTURE_PROFILE);
 		expect(notesFor(p, ["openroad/rsz/src/Resizer.cc"]).map((n) => n.title)).toEqual(["rsz fixture"]);
 		expect(notesFor(p, ["README.md"])).toEqual([]);
+	});
+
+	test("path aliases let current-layout globs match older revisions", () => {
+		const p = { ...loadProfile(FIXTURE_PROFILE), pathAliases: { "src/": "openroad/" } };
+		expect(canonicalPath(p, "src/rsz/src/Resizer.cc")).toBe("openroad/rsz/src/Resizer.cc");
+		expect(canonicalPath(p, "openroad/rsz/x.cc")).toBe("openroad/rsz/x.cc");
+		expect(notesFor(p, ["src/rsz/src/Resizer.cc"]).map((n) => n.title)).toEqual(["rsz fixture"]);
+	});
+
+	test("selects module notes by symbols on changed lines only", () => {
+		const p = loadProfile(FIXTURE_PROFILE);
+		const diff = ["--- a/x.cc", "+++ b/x.cc", "@@ -1 +1 @@", " DplGrid context;", "+  placeRow(1);"].join("\n");
+		expect(notesFor(p, ["openroad/gpl/x.cc"], diff).map((n) => n.title)).toEqual(["dpl fixture"]);
+		const contextOnly = ["--- a/x.cc", "+++ b/x.cc", "@@ -1 +1 @@", " placeRow(1);", "+int y;"].join("\n");
+		expect(notesFor(p, ["openroad/gpl/x.cc"], contextOnly)).toEqual([]);
+		expect(notesFor(p, ["openroad/gpl/x.cc"], "+  placeRows(1);")).toEqual([]);
 	});
 
 	test("hygiene ids come from level-2 headings only", () => {

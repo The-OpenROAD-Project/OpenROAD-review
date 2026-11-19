@@ -21,6 +21,7 @@ const ProfileManifest = Type.Object({
 	default_branch: Type.String(),
 	lanes: Type.Array(LaneManifest),
 	exclude_from_diff: Type.Array(Type.String()),
+	path_aliases: Type.Optional(Type.Record(Type.String(), Type.String())),
 });
 
 export interface Lane extends Static<typeof LaneManifest> {
@@ -31,6 +32,8 @@ export interface MaintainerNote {
 	file: string;
 	title: string;
 	paths: string[];
+	/** Identifiers that pull the note in when a changed line mentions one, wherever the file is. */
+	symbols: string[];
 	body: string;
 }
 
@@ -47,6 +50,8 @@ export interface Profile {
 	lanes: Lane[];
 	maintainers: MaintainerNote[];
 	excludeFromDiff: string[];
+	/** Old path prefix → current one, so globs written for today's layout match older revisions. */
+	pathAliases: Record<string, string>;
 	fingerprint: string;
 }
 
@@ -95,13 +100,14 @@ export function loadProfile(dir: string): Profile {
 				.filter((f) => f.endsWith(".md"))
 				.sort()
 				.map((f) => {
-					const { frontmatter, body } = parseFrontmatter<{ title?: string; paths?: string[] }>(
+					const { frontmatter, body } = parseFrontmatter<{ title?: string; paths?: string[]; symbols?: string[] }>(
 						read(maintainersDir, f),
 					);
 					return {
 						file: f,
 						title: frontmatter.title ?? basename(f, ".md"),
 						paths: frontmatter.paths ?? [],
+						symbols: frontmatter.symbols ?? [],
 						body: body.trim(),
 					};
 				})
@@ -120,6 +126,7 @@ export function loadProfile(dir: string): Profile {
 		lanes: manifest.lanes.map((l) => ({ ...l, brief: read(dir, l.file) })),
 		maintainers,
 		excludeFromDiff: manifest.exclude_from_diff,
+		pathAliases: manifest.path_aliases ?? {},
 		fingerprint: fingerprint([dir, ENGINE_PROMPTS_DIR]),
 	};
 }
@@ -128,7 +135,36 @@ export function matchesAny(globs: string[], file: string): boolean {
 	return globs.some((g) => new Bun.Glob(g).match(file));
 }
 
-/** Maintainer notes whose paths match any changed file. */
-export function notesFor(profile: Profile, files: string[]): MaintainerNote[] {
-	return profile.maintainers.filter((n) => files.some((f) => matchesAny(n.paths, f)));
+/** A file path in the current layout: the first matching alias prefix is rewritten. */
+export function canonicalPath(profile: Pick<Profile, "pathAliases">, file: string): string {
+	for (const [from, to] of Object.entries(profile.pathAliases)) if (file.startsWith(from)) return to + file.slice(from.length);
+	return file;
+}
+
+/** Whether a changed file matches a profile glob, in its own layout or the current one. */
+export function matchesProfileGlobs(profile: Pick<Profile, "pathAliases">, globs: string[], file: string): boolean {
+	return matchesAny(globs, file) || matchesAny(globs, canonicalPath(profile, file));
+}
+
+/** The added and removed lines of a unified diff, without the +/- markers. */
+export function changedLines(diff: string): string {
+	return diff
+		.split("\n")
+		.filter((l) => (l.startsWith("+") || l.startsWith("-")) && !l.startsWith("+++") && !l.startsWith("---"))
+		.map((l) => l.slice(1))
+		.join("\n");
+}
+
+function escapeRegExp(s: string): string {
+	return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/** Maintainer notes whose paths match a changed file, or whose symbols appear on a changed line. */
+export function notesFor(profile: Profile, files: string[], diff = ""): MaintainerNote[] {
+	const lines = changedLines(diff);
+	return profile.maintainers.filter(
+		(n) =>
+			files.some((f) => matchesProfileGlobs(profile, n.paths, f)) ||
+			n.symbols.some((s) => new RegExp(`\\b${escapeRegExp(s)}\\b`).test(lines)),
+	);
 }

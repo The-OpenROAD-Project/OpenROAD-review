@@ -10,7 +10,7 @@ or-review 12345
 ```
 
 ```
-Reviewing 1a2b3c4d5e6f..9f8e7d6c5b4a: 6 files, +212 −40; model google/gemini-4-argon
+Reviewing 1a2b3c4d5e6f..9f8e7d6c5b4a: 6 files, +212 −40; model google/gemini-4-neon
   ✓ plan (21s, 9 tool calls, $0.04)
   ✓ lane:goal (95s, 31 tool calls, $0.21)
   …
@@ -99,7 +99,7 @@ only if it is checked out in that clone.
   "concurrency": 4,
   "runs_dir": "/somewhere/else",
   "models": {
-    "default": { "model": "google/gemini-4-argon", "thinking": "high" },
+    "default": { "model": "google/gemini-4-neon", "thinking": "high" },
     "stages": {
       "lane": { "model": "google/gemini-3.8-flash" },
       "judge": { "model": "google/gemini-3.8-flash", "thinking": "low" }
