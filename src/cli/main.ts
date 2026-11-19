@@ -22,6 +22,7 @@ Usage:
   or-review --commit <sha>             review one commit
   or-review --range <base>..<head>     review a range (e.g. your branch before opening a PR)
   or-review bench [--only id,id]       run the benchmark and report recall
+                  [--resume <run-dir>] continue an interrupted run in its directory
   or-review bench-compare <dir>...     compare benchmark runs: recall, tokens, tools, time, cost
   or-review doctor                     check the setup
   or-review config                     print the resolved configuration
@@ -104,6 +105,7 @@ async function main(argv: string[]): Promise<number> {
 			concurrency: { type: "string" },
 			cases: { type: "string" },
 			only: { type: "string" },
+			resume: { type: "string" },
 			engine: { type: "string" },
 			mode: { type: "string" },
 			json: { type: "boolean" },
@@ -149,6 +151,7 @@ async function main(argv: string[]): Promise<number> {
 		const casesPath = values.cases ?? join(REPO_ROOT, "bench", profile.name, "cases.json");
 		const { dir, results } = await runBench({
 			casesPath,
+			resumeDir: values.resume,
 			only: values.only?.split(","),
 			repoPath: cfg.repoPath,
 			profile,
