@@ -12,7 +12,7 @@ export const CONFIG_PATH = join(OR_REVIEW_HOME, "config.json");
 export const REPO_ROOT = resolve(import.meta.dir, "../..");
 
 /** One model for every stage until the benchmark says a cheaper split holds up. */
-export const DEFAULT_MODEL: ModelChoice = { model: "google/gemini-4-argon", thinking: "high" };
+export const DEFAULT_MODEL: ModelChoice = { model: "google/gemini-4-neon", thinking: "high" };
 
 export interface Config {
 	repoPath: string | undefined;
