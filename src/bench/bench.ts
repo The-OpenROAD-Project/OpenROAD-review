@@ -9,7 +9,7 @@
  * so runs on different engines are scored the same way.
  */
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { type Static, Type } from "typebox";
 import { Value } from "typebox/value";
 import { runStage } from "../core/agent.ts";
@@ -254,15 +254,30 @@ export async function runBench(opts: {
 	engine: EngineName;
 	mode: ModeName;
 	outRoot: string;
+	/** An interrupted run's directory: finished cases are kept, errored and missing ones run. */
+	resumeDir?: string;
 	log: (s: string) => void;
 }): Promise<{ dir: string; results: CaseResult[] }> {
 	const startedAt = new Date().toISOString();
 	let cases = loadCases(opts.casesPath);
 	if (opts.only?.length) cases = cases.filter((c) => opts.only!.includes(c.id));
 	const stamp = startedAt.replace(/[-:]/g, "").replace(/\..*$/, "");
-	const dir = join(opts.outRoot, `${opts.profile.name}-${opts.profile.fingerprint}-${opts.engine}-${opts.mode}-${stamp}`);
+	const prefix = `${opts.profile.name}-${opts.profile.fingerprint}-${opts.engine}-${opts.mode}-`;
+	let dir = join(opts.outRoot, `${prefix}${stamp}`);
+	let results: CaseResult[] = [];
+	if (opts.resumeDir) {
+		dir = opts.resumeDir;
+		const name = basename(dir.replace(/[\\/]+$/, ""));
+		// The directory name carries the profile fingerprint, engine and mode; resuming
+		// with different prompts or another setup would mix incomparable cases.
+		if (!name.startsWith(prefix))
+			throw new Error(`cannot resume ${name}: it is not a ${prefix}* run (prompts, profile, engine or mode differ)`);
+		results = (JSON.parse(readFileSync(join(dir, "results.json"), "utf8")) as CaseResult[]).filter((r) => !r.error);
+		const done = new Set(results.map((r) => r.id));
+		opts.log(`Resuming ${name}: ${done.size} case(s) kept, ${cases.filter((c) => !done.has(c.id)).length} to run`);
+		cases = cases.filter((c) => !done.has(c.id));
+	}
 	mkdirSync(dir, { recursive: true });
-	const results: CaseResult[] = [];
 	// Cases run one at a time; each review already runs its stages in parallel.
 	for (const [i, c] of cases.entries()) {
 		opts.log(`[${i + 1}/${cases.length}] ${c.id} (${c.lane}) on ${opts.engine} ${opts.mode}`);
