@@ -2,7 +2,8 @@
 
 These rules decide which agent harness or-review runs on. They were written and
 committed on 2026-11-19, while the benchmark runs that feed them were still in
-progress, before any comparison results existed.
+progress. At that point a few early per-case outcomes had been seen: 1 agy-pipeline
+case, 2 pi-pipeline, 4 agy-solo and 7 pi-solo. No comparison had been computed.
 
 ## Evidence
 
