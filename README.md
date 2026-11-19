@@ -9,16 +9,21 @@ keep what holds up, and write the review yourself.
 or-review 12345
 ```
 
-```
-Reviewing 1a2b3c4d5e6f..9f8e7d6c5b4a: 6 files, +212 −40; model google/gemini-4-neon
-  ✓ plan (21s, 9 tool calls, $0.04)
-  ✓ lane:goal (95s, 31 tool calls, $0.21)
-  …
-  ✓ deep-check:1 (140s, 52 tool calls, $0.30)
+A real run, on a 79-line psm commit:
 
-1 bug(s), 1 question(s), 1 hygiene flag(s). $1.37, 412s.
-  F1 bug [high] openroad/rsz/src/RepairDesign.cc:418: …
-Draft: ~/.or-review/runs/pr-12345/9f8e7d6c5b4a-20261119-140501/review.md
+```
+Reviewing 20b29f92ee73..c227537787bd: 2 files, +43 −36; model google/gemini-4-neon
+  ✓ plan (76.7s, 4 tool calls, $0.14)
+  ✓ lane:implementation (262.4s, 23 tool calls, $1.11)
+  ✓ lane:memory-numerics (291s, 22 tool calls, $1.02)
+  ✓ lane:goal (292.9s, 29 tool calls, $1.50)
+  ✓ hygiene (46.1s, 7 tool calls, $0.19)
+  ✓ lane:execution-flow (320.7s, 31 tool calls, $1.72)
+  ✓ verify (181.1s, 17 tool calls, $1.04)
+
+1 bug(s), 0 question(s), 1 hygiene flag(s). $6.71, 578.6s.
+  F1 bug [low] openroad/psm/src/ir_solver.h:49-50: Both dumpMatrix loops still iterate 64-bit matrix.outerSize() with a 32-bit int counter
+Draft: ~/.or-review/runs/commit-c227537787bd/c227537787bd-20261119-182249/review.md
 ```
 
 ## How it reviews
