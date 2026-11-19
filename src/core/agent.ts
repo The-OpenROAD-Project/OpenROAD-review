@@ -1,7 +1,9 @@
 /**
- * Runs one stage as one pi agent session: a fixed system prompt, a task, the
- * read-only tools, and a `submit` tool whose schema is the stage's output.
- * Nothing from the user's pi setup (skills, AGENTS.md, extensions) is loaded.
+ * Stage runners. A stage is one agent session with a system prompt, a task,
+ * and a structured result validated against the stage's schema. The `Engine`
+ * interface lets the same pipeline run on pi (the default: one SDK session per
+ * stage, our read-only git tools, a `submit` tool) or on another harness such
+ * as agy (`agy.ts`).
  */
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -30,6 +32,7 @@ export interface StageSpec<S extends TSchema> {
 	name: string;
 	system: string;
 	task: string;
+	/** pi tools. Other engines use their own tools on a checkout instead. */
 	tools: ToolDefinition[];
 	output: S;
 	outputDescription: string;
@@ -47,6 +50,17 @@ export type StageEvent =
 	| { type: "start"; stage: string }
 	| { type: "tool"; stage: string; tool: string }
 	| { type: "end"; stage: string; usage: StageUsage };
+
+export interface Engine {
+	readonly name: "pi" | "agy";
+	/** How the system prompt describes the tools and where the two revisions are. */
+	readonly toolsText: string;
+	/** How the system prompt says to hand back the result. */
+	readonly answerText: string;
+	runStage<S extends TSchema>(spec: StageSpec<S>, onEvent?: (e: StageEvent) => void): Promise<StageRun<S>>;
+	/** Releases whatever the engine set up (checkouts, temp files). */
+	dispose(): Promise<void>;
+}
 
 export const OR_REVIEW_HOME = process.env.OR_REVIEW_HOME ?? join(homedir(), ".or-review");
 
@@ -87,6 +101,41 @@ export async function resolveModel(ref: string) {
 	return { rt, model };
 }
 
+/** Price per million tokens, from the model catalog. */
+export interface Prices {
+	input: number;
+	output: number;
+	cacheRead: number;
+}
+
+export async function pricesFor(ref: string): Promise<Prices> {
+	const { model } = await resolveModel(ref);
+	return { input: model.cost.input, output: model.cost.output, cacheRead: model.cost.cacheRead };
+}
+
+/**
+ * Cost at list price. Input here is the uncached part; output includes
+ * thinking. Every engine is priced with this one function so runs compare.
+ */
+export function listCost(p: Prices, u: Pick<StageUsage, "input_tokens" | "output_tokens" | "cache_read_tokens">): number {
+	return (u.input_tokens * p.input + u.output_tokens * p.output + u.cache_read_tokens * p.cacheRead) / 1e6;
+}
+
+export function emptyUsage(stage: string, model: string): StageUsage {
+	return {
+		stage,
+		model,
+		input_tokens: 0,
+		output_tokens: 0,
+		thinking_tokens: 0,
+		cache_read_tokens: 0,
+		cost_usd: 0,
+		tool_calls: 0,
+		tools: {},
+		seconds: 0,
+	};
+}
+
 function loader(system: string): ResourceLoader {
 	return {
 		getExtensions: () => ({ extensions: [], errors: [], runtime: createExtensionRuntime() }),
@@ -105,20 +154,18 @@ function loader(system: string): ResourceLoader {
 
 const NUDGES = 2;
 
-export async function runStage<S extends TSchema>(spec: StageSpec<S>, onEvent?: (e: StageEvent) => void): Promise<StageRun<S>> {
+export const PI_TOOLS_TEXT =
+	"You read the repository through tools, at two revisions: `head` (the change applied, the default) and `base` (before it). Tools: `read_file`, `grep`, `find_files`, `list_dir`, `pr_diff`, `git_log`, `git_show`, `git_blame`, and `submit`. You cannot build, run or edit anything. Batch independent tool calls in one turn. Read 150-300 line windows, not 20 lines at a time.";
+
+export const PI_ANSWER_TEXT =
+	"Your answer is the arguments you pass to the `submit` tool, called once at the end. Prose outside `submit` is ignored.";
+
+/** Runs one stage as one pi agent session. Nothing from the user's pi setup is loaded. */
+export async function runPiStage<S extends TSchema>(spec: StageSpec<S>, onEvent?: (e: StageEvent) => void): Promise<StageRun<S>> {
 	const started = performance.now();
 	const submit = submitTool(spec.output, spec.outputDescription, spec.check);
 	const tools = [...spec.tools, submit.tool];
-	const usage: StageUsage = {
-		stage: spec.name,
-		model: spec.model.model,
-		input_tokens: 0,
-		output_tokens: 0,
-		cache_read_tokens: 0,
-		cost_usd: 0,
-		tool_calls: 0,
-		seconds: 0,
-	};
+	const usage = emptyUsage(spec.name, spec.model.model);
 	let transcript: unknown[] = [];
 	onEvent?.({ type: "start", stage: spec.name });
 	try {
@@ -141,7 +188,10 @@ export async function runStage<S extends TSchema>(spec: StageSpec<S>, onEvent?: 
 		});
 		try {
 			session.subscribe((event) => {
-				if (event.type === "tool_execution_start") onEvent?.({ type: "tool", stage: spec.name, tool: event.toolName });
+				if (event.type === "tool_execution_start") {
+					usage.tools[event.toolName] = (usage.tools[event.toolName] ?? 0) + 1;
+					onEvent?.({ type: "tool", stage: spec.name, tool: event.toolName });
+				}
 			});
 			await session.prompt(spec.task);
 			for (let i = 0; i < NUDGES && submit.result() === undefined; i++)
@@ -150,9 +200,11 @@ export async function runStage<S extends TSchema>(spec: StageSpec<S>, onEvent?: 
 			usage.input_tokens = stats.tokens.input;
 			usage.output_tokens = stats.tokens.output;
 			usage.cache_read_tokens = stats.tokens.cacheRead;
-			usage.cost_usd = stats.cost;
 			usage.tool_calls = stats.toolCalls;
 			transcript = session.messages as unknown[];
+			for (const m of transcript as { role?: string; usage?: { reasoning?: number } }[])
+				if (m.role === "assistant") usage.thinking_tokens += m.usage?.reasoning ?? 0;
+			usage.cost_usd = listCost(model.cost, usage);
 			if (submit.result() === undefined) usage.error = "stage ended without a valid submit";
 		} finally {
 			session.dispose();
@@ -164,6 +216,17 @@ export async function runStage<S extends TSchema>(spec: StageSpec<S>, onEvent?: 
 	onEvent?.({ type: "end", stage: spec.name, usage });
 	return { output: submit.result(), usage, transcript };
 }
+
+/** The benchmark judge always runs on pi, so every engine is judged the same way. */
+export const runStage = runPiStage;
+
+export const piEngine: Engine = {
+	name: "pi",
+	toolsText: PI_TOOLS_TEXT,
+	answerText: PI_ANSWER_TEXT,
+	runStage: runPiStage,
+	dispose: async () => {},
+};
 
 /** Runs async jobs with at most `limit` in flight, keeping input order. */
 export async function pool<T, R>(items: T[], limit: number, fn: (item: T, index: number) => Promise<R>): Promise<R[]> {

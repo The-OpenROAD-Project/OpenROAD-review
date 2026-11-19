@@ -143,6 +143,14 @@ Each run writes a directory under `~/.or-review/runs/`:
 [Courtside](https://github.com/The-OpenROAD-Project-private/pr-dashboard)'s PR
 pane has an **AI review** button that copies `or-review <number>` for OpenROAD PRs.
 
+## Engines
+
+The stages run on [pi](https://github.com/earendil-works/pi) by default. `--engine agy`
+runs the same pipeline and prompts on Google's Antigravity CLI instead, and
+`--mode solo` runs one reviewer in a single session as a baseline.
+`or-review bench-compare` puts benchmark runs side by side: recall, tokens, tool
+calls by tool, time and cost. See [docs/engines.md](docs/engines.md).
+
 ## Benchmark
 
 `bench/openroad/cases.json` holds real OpenROAD bugs. Each case pairs the commit
