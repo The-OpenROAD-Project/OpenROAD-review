@@ -1,0 +1,23 @@
+{
+  "name": "fixture",
+  "repo": "example/repo",
+  "remote_url": "https://example.invalid/repo.git",
+  "default_branch": "master",
+  "lanes": [
+    {
+      "id": "memory-numerics",
+      "title": "Memory and numerics",
+      "file": "lanes/memory-numerics.md",
+      "summary": "Overflow, bounds, null.",
+      "hint_paths": ["openroad/rsz/**"]
+    },
+    {
+      "id": "determinism",
+      "title": "Determinism",
+      "file": "lanes/determinism.md",
+      "summary": "Ordering and races.",
+      "hint_paths": ["openroad/dpl/**"]
+    }
+  ],
+  "exclude_from_diff": ["**/*.ok"]
+}
