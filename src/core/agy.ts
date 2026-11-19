@@ -1,15 +1,23 @@
 /**
  * The agy engine: runs each stage with Google's Antigravity CLI (`agy -p`)
  * instead of a pi session, so the same pipeline and prompts can be compared
- * across harnesses.
+ * across harnesses, with equivalent capabilities:
  *
- * agy works on real files with its own tools, so the engine checks out the
- * head and base revisions as two detached git worktrees in the temp dir and
- * removes them afterwards. agy is denied the terminal (`command(*)`); in
- * headless mode a command that is merely not allowed ends the run with no
- * output, while a denied one is refused and the agent carries on with its
- * file tools. Long tasks go in a file agy reads, because Windows caps the
- * command line at 32k characters.
+ * - Code: agy works on real files with its own tools, so the engine checks out
+ *   base and head as two detached worktrees in the temp dir and removes them
+ *   afterwards.
+ * - History: the terminal is allowed only the read-only git commands in
+ *   `agy-git.ts`, matching pi's git_log/git_show/git_blame/grep. The head
+ *   checkout is a synthetic commit (head's tree, base as parent, a neutral
+ *   message), so like pi's non-goal lanes agy never sees the change's own
+ *   commit messages.
+ * - Refusals: headless agy cannot ask permission, so a command outside the
+ *   rule ends the run with no output. The engine then resumes the same
+ *   conversation, says what was refused and what is allowed, and asks again.
+ * - Billing: always the Gemini API key (`modelProvider: "gemini"` plus
+ *   `GEMINI_API_KEY`), the same key and prices as pi.
+ * - Long tasks go in a file agy reads, because Windows caps the command line
+ *   at 32k characters and agy 1.5.12 does not take a prompt from stdin.
  */
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -18,10 +26,14 @@ import type { Static, TSchema } from "typebox";
 import { Value } from "typebox/value";
 import { git } from "../source/git.ts";
 import { type Engine, emptyUsage, listCost, pricesFor, type StageEvent, type StageRun, type StageSpec } from "./agent.ts";
+import { GIT_READ_RULE } from "./agy-git.ts";
 
-/** Deny the terminal; agy then works with view_file, grep_search, find_by_name and list_dir. */
-const SETTINGS = JSON.stringify({ permissions: { deny: ["command(*)"] } });
-const NUDGES = 2;
+/** Session-only settings: bill the Gemini API key, and allow only read-only git in the terminal. */
+const SETTINGS = JSON.stringify({ modelProvider: "gemini", permissions: { allow: [GIT_READ_RULE] } });
+/** Retries after a rejected result or a refused command, in the same conversation. */
+const NUDGES = 4;
+const ALLOWED_COMMANDS =
+	"Only these terminal commands are allowed, with plain options: `git log`, `git show`, `git diff`, `git blame`, `git grep`. No pipes, redirects, `;`/`&&`, `--output`, `--all` or other commands.";
 
 /** "google/gemini-4-neon" at "high" → agy's "gemini-4-neon-high". */
 export function agyModelId(model: string, thinking: string): string {
@@ -41,6 +53,8 @@ export interface AgyRunParse {
 	thinking: number;
 	cacheRead: number;
 	denied: unknown[];
+	/** The last terminal command the agent tried, to quote back when it was refused. */
+	lastCommand?: string;
 	events: unknown[];
 }
 
@@ -60,6 +74,8 @@ export function parseAgyStream(ndjson: string): AgyRunParse {
 		out.events.push(e);
 		out.conversationId ??= e.conversation_id ?? e.step_update?.conversation_id ?? e.result?.conversation_id;
 		const s = e.step_update;
+		const cmd = s?.tool_info?.parameters?.CommandLine;
+		if (typeof cmd === "string") out.lastCommand = cmd;
 		if (s?.step_type === "tool" && s.state === "DONE" && s.tool_name) {
 			out.tools[s.tool_name] = (out.tools[s.tool_name] ?? 0) + 1;
 			out.toolCalls++;
@@ -139,27 +155,41 @@ export class AgyEngine implements Engine {
 		readonly headDir: string,
 		readonly baseDir: string,
 		readonly taskDir: string,
+		readonly base: string,
 	) {}
 
 	get toolsText(): string {
 		return [
-			"You read the repository with your file tools (`view_file`, `grep_search`, `find_by_name`, `list_dir`) in two checkouts:",
-			`\`head\` (the change applied) is the workspace directory, and \`base\` (before it) is checked out at \`${this.baseDir}\`.`,
-			"The change's diff is in this task. The terminal and the web are not available and there is no git history: work from the two checkouts.",
-			"You cannot build, run or edit anything; do not write files or plans. Read 150-300 line windows, not 20 lines at a time.",
+			"You read the repository at two revisions: `head` (the change applied) is your workspace directory, and `base` (before it) is checked out at",
+			`\`${this.baseDir}\` (git revision \`${this.base}\`). Read code with your file tools (\`view_file\`, \`grep_search\`, \`find_by_name\`, \`list_dir\`).`,
+			"For history, run read-only git in the terminal from the workspace: `git log`, `git show <rev>:<path>`, `git diff`, `git blame`, `git grep`.",
+			`In the workspace, \`HEAD\` is the change and \`HEAD~1\` is \`base\`. ${ALLOWED_COMMANDS}`,
+			"Do not use the web. You cannot build, run or edit anything; do not write files or plans. Read 150-300 line windows, not 20 lines at a time.",
 		].join(" ");
 	}
 
-	/** Checks out base and head as detached worktrees of the local clone. */
+	/**
+	 * Checks out base and a synthetic head commit (head's tree on top of base,
+	 * with a neutral message) as detached worktrees of the local clone.
+	 */
 	static async create(repoPath: string, base: string, head: string): Promise<AgyEngine> {
+		if (!process.env.GEMINI_API_KEY) throw new Error("--engine agy runs on the Gemini API key: set GEMINI_API_KEY");
+		const tree = (await git(repoPath, ["rev-parse", `${head}^{tree}`])).trim();
+		const synthetic = (
+			await git(repoPath, [
+				"-c", "user.name=or-review",
+				"-c", "user.email=or-review@localhost",
+				"commit-tree", tree, "-p", base, "-m", "Change under review",
+			])
+		).trim();
 		const root = mkdtempSync(join(tmpdir(), "or-review-agy-"));
 		const headDir = join(root, "head");
 		const baseDir = join(root, "base");
 		const taskDir = join(root, "task");
 		mkdirSync(taskDir);
-		await git(repoPath, ["worktree", "add", "--quiet", "--detach", headDir, head]);
+		await git(repoPath, ["worktree", "add", "--quiet", "--detach", headDir, synthetic]);
 		await git(repoPath, ["worktree", "add", "--quiet", "--detach", baseDir, base]);
-		return new AgyEngine(repoPath, root, headDir, baseDir, taskDir);
+		return new AgyEngine(repoPath, root, headDir, baseDir, taskDir, base);
 	}
 
 	async dispose(): Promise<void> {
@@ -214,7 +244,7 @@ export class AgyEngine implements Engine {
 				"--add-dir", this.taskDir,
 				"--print-timeout", "3600s",
 			];
-			let prompt = `Your task is in the file ${taskFile}. Read all of it first (it is long: keep reading until its end), then carry it out. The workspace directory is the head revision of the repository; the base revision is checked out at ${this.baseDir}. Do not modify any file, and do not use the terminal or the web.`;
+			let prompt = `Your task is in the file ${taskFile}. Read all of it first (it is long: keep reading until its end), then carry it out. The workspace directory is the head revision of the repository; the base revision is checked out at ${this.baseDir}. Do not modify any file and do not use the web. ${ALLOWED_COMMANDS}`;
 			let conversation: string | undefined;
 			for (let attempt = 0; attempt <= NUDGES; attempt++) {
 				const run = await this.invoke(
@@ -242,7 +272,10 @@ export class AgyEngine implements Engine {
 				}
 				usage.error = problems.join("; ");
 				if (!conversation) break;
-				prompt = `Your structured result was rejected:\n${problems.join("\n")}\nFix it and return the corrected structured result. Do not modify any file.`;
+				const refused = run.structured === undefined && run.denied.length > 0;
+				prompt = refused
+					? `Your last terminal command${run.lastCommand ? ` (\`${run.lastCommand}\`)` : ""} was refused, which ended your turn. ${ALLOWED_COMMANDS} Continue the task from where you were and return the structured result.`
+					: `Your structured result was rejected:\n${problems.join("\n")}\nFix it and return the corrected structured result. Do not modify any file.`;
 			}
 			if (output !== undefined) delete usage.error;
 			usage.cost_usd = listCost(await pricesFor(spec.model.model), usage);
