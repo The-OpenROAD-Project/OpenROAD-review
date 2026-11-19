@@ -1,10 +1,12 @@
 #!/usr/bin/env bun
 /** The `or-review` command. */
-import { existsSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { runBench } from "../bench/bench.ts";
+import { compareRuns } from "../bench/compare.ts";
 import { OR_REVIEW_HOME, resolveModel } from "../core/agent.ts";
+import { agyModelId } from "../core/agy.ts";
 import { loadProfile } from "../core/profile.ts";
 import { review, TOOL_VERSION } from "../core/review.ts";
 import { gitRaw } from "../source/git.ts";
@@ -20,6 +22,7 @@ Usage:
   or-review --commit <sha>             review one commit
   or-review --range <base>..<head>     review a range (e.g. your branch before opening a PR)
   or-review bench [--only id,id]       run the benchmark and report recall
+  or-review bench-compare <dir>...     compare benchmark runs: recall, tokens, tools, time, cost
   or-review doctor                     check the setup
   or-review config                     print the resolved configuration
 
@@ -28,6 +31,8 @@ Options:
   --profile <name|dir> review profile (default openroad)
   --model <p/id>       one model for every stage, e.g. google/gemini-4-neon (or OR_REVIEW_MODEL)
   --concurrency <n>    agent sessions in flight (default 4)
+  --engine pi|agy      harness that runs the stages (default pi; agy = Antigravity CLI)
+  --mode pipeline|solo the full pipeline, or one reviewer in one session (default pipeline)
   --cases <file>       benchmark cases (default bench/<profile>/cases.json)
   --json               print findings.json to stdout instead of the summary
 
@@ -75,6 +80,13 @@ async function doctor(cfg: ReturnType<typeof loadConfig>): Promise<number> {
 			check(false, `model ${m}`, (e as Error).message);
 		}
 	}
+	// agy is optional: only `--engine agy` needs it.
+	const agy = Bun.spawnSync(["agy", "--version"], { stdout: "pipe", stderr: "ignore" });
+	if (agy.exitCode === 0) {
+		const id = agyModelId(cfg.models.default.model, cfg.models.default.thinking);
+		const models = Bun.spawnSync(["agy", "models"], { stdout: "pipe", stderr: "ignore" }).stdout.toString();
+		log(`${models.includes(id) ? "ok  " : "warn"} agy ${agy.stdout.toString().trim()} for --engine agy${models.includes(id) ? `, has ${id}` : `: ${id} not listed (try \`agy update\`)`}`);
+	} else log("info agy not installed (only needed for --engine agy)");
 	log(bad ? `\n${bad} problem(s).` : "\nReady.");
 	return bad ? 1 : 0;
 }
@@ -92,6 +104,8 @@ async function main(argv: string[]): Promise<number> {
 			concurrency: { type: "string" },
 			cases: { type: "string" },
 			only: { type: "string" },
+			engine: { type: "string" },
+			mode: { type: "string" },
 			json: { type: "boolean" },
 			help: { type: "boolean", short: "h" },
 			version: { type: "boolean" },
@@ -108,6 +122,22 @@ async function main(argv: string[]): Promise<number> {
 	const command = positionals[0];
 
 	if (command === "doctor") return doctor(cfg);
+	if (command === "bench-compare") {
+		const dirs = positionals.slice(1);
+		if (dirs.length === 0) die("bench-compare needs one or more benchmark run directories");
+		const md = compareRuns(dirs);
+		const outDir = join(OR_REVIEW_HOME, "bench");
+		mkdirSync(outDir, { recursive: true });
+		const out = join(outDir, `compare-${new Date().toISOString().replace(/[-:]/g, "").replace(/\..*$/, "")}.md`);
+		writeFileSync(out, md);
+		console.log(md);
+		log(`Written to ${out}`);
+		return 0;
+	}
+	const engine = values.engine ?? "pi";
+	const mode = values.mode ?? "pipeline";
+	if (engine !== "pi" && engine !== "agy") die(`--engine must be pi or agy, got ${engine}`);
+	if (mode !== "pipeline" && mode !== "solo") die(`--mode must be pipeline or solo, got ${mode}`);
 	if (command === "config") {
 		console.log(JSON.stringify({ config_file: CONFIG_PATH, home: OR_REVIEW_HOME, ...cfg }, null, 2));
 		return 0;
@@ -124,6 +154,8 @@ async function main(argv: string[]): Promise<number> {
 			profile,
 			models: cfg.models,
 			concurrency: cfg.concurrency,
+			engine,
+			mode,
 			outRoot: join(OR_REVIEW_HOME, "bench"),
 			log,
 		});
@@ -146,13 +178,15 @@ async function main(argv: string[]): Promise<number> {
 
 	log(`Resolving ${spec.kind}…`);
 	const target = await resolveTarget(spec, { repoPath: cfg.repoPath, repo: profile.repo, remoteUrl: profile.remoteUrl });
-	log(`Reviewing ${target.base.slice(0, 12)}..${target.head.slice(0, 12)}: ${target.files.length} files, +${target.additions} −${target.deletions}; model ${cfg.models.default.model}`);
+	log(`Reviewing ${target.base.slice(0, 12)}..${target.head.slice(0, 12)}: ${target.files.length} files, +${target.additions} −${target.deletions}; model ${cfg.models.default.model}, ${engine} ${mode}`);
 	const output = await review({
 		target,
 		repoPath: cfg.repoPath,
 		profile,
 		models: cfg.models,
 		concurrency: cfg.concurrency,
+		engine,
+		mode,
 		onEvent: (e) => {
 			if (e.type === "start") log(`  … ${e.stage}`);
 			if (e.type === "end")

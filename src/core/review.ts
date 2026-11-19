@@ -13,7 +13,8 @@ import { join } from "node:path";
 import type { TSchema } from "typebox";
 import { RepoView } from "../source/repo-view.ts";
 import type { ResolvedTarget } from "../source/target.ts";
-import { type ModelChoice, pool, runStage, type StageEvent, type StageRun, type StageSpec } from "./agent.ts";
+import { type Engine, type ModelChoice, piEngine, pool, type StageEvent, type StageRun, type StageSpec } from "./agent.ts";
+import { AgyEngine } from "./agy.ts";
 import { ENGINE_PROMPTS_DIR, type Profile, matchesAny, matchesProfileGlobs, notesFor } from "./profile.ts";
 import {
 	type Concern,
@@ -26,6 +27,7 @@ import {
 	PlanOutput,
 	type RunResult,
 	type Severity,
+	SoloOutput,
 	type StageUsage,
 	VerifyOutput,
 } from "./schema.ts";
@@ -50,6 +52,10 @@ export interface ReviewInput {
 	profile: Profile;
 	models: ModelConfig;
 	concurrency: number;
+	/** The agent harness that runs every stage. Default pi. */
+	engine?: "pi" | "agy";
+	/** The full pipeline, or one reviewer doing the whole review in a single session. Default pipeline. */
+	mode?: "pipeline" | "solo";
 	onEvent?: (e: StageEvent) => void;
 }
 
@@ -85,13 +91,23 @@ interface Numbered<T> {
 }
 
 export async function review(input: ReviewInput): Promise<ReviewOutput> {
+	const engine: Engine =
+		input.engine === "agy" ? await AgyEngine.create(input.repoPath, input.target.base, input.target.head) : piEngine;
+	try {
+		return await reviewWith(input, engine, input.mode ?? "pipeline");
+	} finally {
+		await engine.dispose();
+	}
+}
+
+async function reviewWith(input: ReviewInput, engine: Engine, mode: "pipeline" | "solo"): Promise<ReviewOutput> {
 	const { target, profile, models } = input;
 	const startedAt = new Date();
 	const view = new RepoView(input.repoPath, target.base, target.head);
 	const usage: StageUsage[] = [];
 	const transcripts: Record<string, unknown[]> = {};
 	const run = async <S extends TSchema>(spec: StageSpec<S>): Promise<StageRun<S>> => {
-		const r = await runStage(spec, input.onEvent);
+		const r = await engine.runStage(spec, input.onEvent);
 		usage.push(r.usage);
 		transcripts[spec.name] = r.transcript;
 		return r;
@@ -107,7 +123,7 @@ export async function review(input: ReviewInput): Promise<ReviewOutput> {
 		profile.falsePositives,
 		...(notes.length ? ["# Module notes", ...notes.map((n) => `## ${n.title}\n\n${n.body}`)] : []),
 	].join("\n\n");
-	const system = `${fill(prompt("system.md"), { project: profile.repo })}\n\n${guidance}`;
+	const system = `${fill(prompt("system.md"), { project: profile.repo, tools: engine.toolsText, answer: engine.answerText })}\n\n${guidance}`;
 	const fileList = target.files
 		.map((f) => (matchesAny(profile.excludeFromDiff, f) ? `${f} (not inlined: test data or golden output)` : f))
 		.join("\n");
@@ -119,12 +135,96 @@ export async function review(input: ReviewInput): Promise<ReviewOutput> {
 		"Files:",
 		fileList,
 		"",
-		diff.length <= INLINE_DIFF_CHARS
+		// agy reads its task from a file and has no pr_diff tool, so it always gets the whole diff.
+		diff.length <= INLINE_DIFF_CHARS || engine.name !== "pi"
 			? `## Diff\n\n\`\`\`diff\n${diff}\n\`\`\``
 			: `## Diff\n\nThe diff is ${diff.length} characters, too large to inline. Use \`pr_diff\` with a path to read each file's diff.`,
 	].join("\n");
 	const untrusted = `<untrusted_pr_text>\n${target.intentText.replaceAll("</untrusted_pr_text>", "")}\n</untrusted_pr_text>`;
 	const tools = (showPrMessages: boolean) => repoTools(view, { showPrMessages, exclude: profile.excludeFromDiff });
+
+	const finish = (parts: {
+		plan: RunResult["plan"];
+		lanesRun: string[];
+		findings: Omit<Finding, "id">[];
+		hygiene: HygieneItem[];
+		dropped: RunResult["dropped"];
+	}): ReviewOutput => {
+		parts.findings.sort(
+			(a, b) =>
+				Number(a.kind === "question") - Number(b.kind === "question") ||
+				SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity],
+		);
+		const finishedAt = new Date();
+		const result: RunResult = {
+			schema_version: 1,
+			tool_version: TOOL_VERSION,
+			engine: engine.name,
+			mode,
+			profile: profile.name,
+			profile_fingerprint: profile.fingerprint,
+			started_at: startedAt.toISOString(),
+			finished_at: finishedAt.toISOString(),
+			target: {
+				kind: target.kind,
+				repo: target.repo,
+				pr: target.pr,
+				title: target.title,
+				url: target.url,
+				base: target.base,
+				head: target.head,
+				files: target.files,
+				additions: target.additions,
+				deletions: target.deletions,
+			},
+			plan: parts.plan,
+			lanes_run: parts.lanesRun,
+			findings: parts.findings.map((f, i) => ({ id: `F${i + 1}`, ...f })),
+			hygiene: parts.hygiene,
+			dropped: parts.dropped,
+			usage,
+			totals: {
+				input_tokens: usage.reduce((s, u) => s + u.input_tokens, 0),
+				output_tokens: usage.reduce((s, u) => s + u.output_tokens, 0),
+				cost_usd: Math.round(usage.reduce((s, u) => s + u.cost_usd, 0) * 10_000) / 10_000,
+				seconds: Math.round((finishedAt.getTime() - startedAt.getTime()) / 100) / 10,
+			},
+		};
+		return { result, transcripts };
+	};
+
+	// Solo: one reviewer, every lane's brief, one session. The baseline the pipeline has to beat.
+	if (mode === "solo") {
+		const briefs = [
+			...CORE_LANES.map((l) => `### ${l.title}\n\n${prompt(l.file)}`),
+			...profile.lanes.map((l) => `### ${l.title}\n\n${l.brief}`),
+		].join("\n\n");
+		const r = await run({
+			name: "solo",
+			system,
+			task: [
+				fill(prompt("solo.md"), { briefs, checks: profile.hygiene }),
+				`## The author's description\n\n${untrusted}`,
+				change,
+			].join("\n\n"),
+			tools: tools(true),
+			output: SoloOutput,
+			outputDescription: "Submit your verified findings and one item per hygiene check.",
+			check: (s) => {
+				const seen = s.hygiene.map((i) => i.check);
+				const missing = profile.hygieneChecks.filter((c) => !seen.includes(c));
+				return missing.length ? `missing hygiene checks: ${missing.join(", ")}` : undefined;
+			},
+			model: modelFor(models, "lane"),
+		});
+		return finish({
+			plan: { lanes: profile.lanes.map((l) => l.id), focus: "(solo review: one session covered every lane)" },
+			lanesRun: ["solo"],
+			findings: (r.output?.findings ?? []).map((f) => ({ ...f, lanes: ["solo"], beat_dismissals: [] })),
+			hygiene: r.output?.hygiene ?? [],
+			dropped: [],
+		});
+	}
 
 	// 1. Plan.
 	const laneIds = profile.lanes.map((l) => l.id);
@@ -321,43 +421,5 @@ export async function review(input: ReviewInput): Promise<ReviewOutput> {
 		}
 	}
 
-	findings.sort(
-		(a, b) =>
-			Number(a.kind === "question") - Number(b.kind === "question") ||
-			SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity],
-	);
-	const finishedAt = new Date();
-	const result: RunResult = {
-		schema_version: 1,
-		tool_version: TOOL_VERSION,
-		profile: profile.name,
-		profile_fingerprint: profile.fingerprint,
-		started_at: startedAt.toISOString(),
-		finished_at: finishedAt.toISOString(),
-		target: {
-			kind: target.kind,
-			repo: target.repo,
-			pr: target.pr,
-			title: target.title,
-			url: target.url,
-			base: target.base,
-			head: target.head,
-			files: target.files,
-			additions: target.additions,
-			deletions: target.deletions,
-		},
-		plan,
-		lanes_run: lanes.map((l) => l.id),
-		findings: findings.map((f, i) => ({ id: `F${i + 1}`, ...f })),
-		hygiene,
-		dropped,
-		usage,
-		totals: {
-			input_tokens: usage.reduce((s, u) => s + u.input_tokens, 0),
-			output_tokens: usage.reduce((s, u) => s + u.output_tokens, 0),
-			cost_usd: Math.round(usage.reduce((s, u) => s + u.cost_usd, 0) * 10_000) / 10_000,
-			seconds: Math.round((finishedAt.getTime() - startedAt.getTime()) / 100) / 10,
-		},
-	};
-	return { result, transcripts };
+	return finish({ plan, lanesRun: lanes.map((l) => l.id), findings, hygiene, dropped });
 }
