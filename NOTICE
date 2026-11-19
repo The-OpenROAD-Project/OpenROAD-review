@@ -1,0 +1,7 @@
+or-review
+Copyright The OpenROAD Project contributors
+
+The review pipeline design, the verifier's triage rules and the structure of
+the profile's prompts are adapted from Sashiko
+(https://github.com/sashiko-dev/sashiko), Copyright The Linux Foundation and
+contributors, licensed under the Apache License, Version 2.0.

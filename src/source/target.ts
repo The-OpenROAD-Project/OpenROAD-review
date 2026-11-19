@@ -1,0 +1,137 @@
+/**
+ * Turns what the user asked to review (a PR number or URL, a commit, a range)
+ * into a base and head commit in the local clone. PR refs are fetched from the
+ * profile's upstream URL into `refs/or-review/…`, never from `origin`, because a
+ * clone's `origin` is often a fork.
+ */
+import type { Target } from "../core/schema.ts";
+import { git, gitRaw, hasCommit, revParse } from "./git.ts";
+
+export type TargetSpec =
+	| { kind: "pr"; pr: number; repo?: string }
+	| { kind: "commit"; rev: string }
+	| { kind: "range"; base: string; head: string };
+
+export interface ResolvedTarget extends Target {
+	/** PR title and body, or commit messages. Untrusted: only the goal lane sees it. */
+	intentText: string;
+}
+
+/** Parses `12345`, `#12345`, a PR URL, `--commit` or `A..B`. */
+export function parsePrArg(arg: string): { pr: number; repo?: string } | undefined {
+	const url = arg.match(/github\.com\/([^/]+\/[^/]+)\/pull\/(\d+)/);
+	if (url) return { repo: url[1], pr: Number(url[2]) };
+	const num = arg.match(/^#?(\d+)$/);
+	return num ? { pr: Number(num[1]) } : undefined;
+}
+
+export function parseRange(arg: string): { base: string; head: string } | undefined {
+	const m = arg.match(/^([^.]+)\.\.(\.)?([^.]+)$/);
+	return m ? { base: m[1]!, head: m[3]! } : undefined;
+}
+
+async function fetchFrom(repoPath: string, url: string, refspecs: string[]): Promise<void> {
+	await git(repoPath, ["fetch", "--no-tags", "--quiet", url, ...refspecs]);
+}
+
+async function ensureCommit(repoPath: string, remoteUrl: string, rev: string): Promise<void> {
+	if (await hasCommit(repoPath, rev)) return;
+	if (!/^[0-9a-f]{7,40}$/i.test(rev)) throw new Error(`Unknown revision ${rev} in ${repoPath}`);
+	await fetchFrom(repoPath, remoteUrl, [rev]);
+}
+
+async function diffStats(repoPath: string, base: string, head: string) {
+	const out = await git(repoPath, ["diff", "--numstat", "-z", base, head]);
+	const files: string[] = [];
+	let additions = 0;
+	let deletions = 0;
+	// -z numstat: "add\tdel\tpath\0", or "add\tdel\t\0old\0new\0" for renames.
+	const parts = out.split("\0");
+	for (let i = 0; i < parts.length; i++) {
+		const rec = parts[i];
+		if (!rec) continue;
+		const [a, d, path] = rec.split("\t");
+		additions += Number(a) || 0;
+		deletions += Number(d) || 0;
+		if (path) files.push(path);
+		else {
+			i += 2;
+			files.push(parts[i]!);
+		}
+	}
+	return { files, additions, deletions };
+}
+
+interface GhPr {
+	number: number;
+	title: string;
+	body: string;
+	url: string;
+	baseRefName: string;
+	headRefOid: string;
+	state: string;
+}
+
+async function ghPrView(repo: string, pr: number): Promise<GhPr> {
+	const proc = Bun.spawn(
+		["gh", "pr", "view", String(pr), "--repo", repo, "--json", "number,title,body,url,baseRefName,headRefOid,state"],
+		{ stdout: "pipe", stderr: "pipe", stdin: "ignore" },
+	);
+	const [out, err, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
+	if (code !== 0) throw new Error(`gh pr view ${pr} --repo ${repo} failed: ${err.trim()}`);
+	return JSON.parse(out) as GhPr;
+}
+
+export async function resolveTarget(
+	spec: TargetSpec,
+	ctx: { repoPath: string; repo: string; remoteUrl: string },
+): Promise<ResolvedTarget> {
+	const { repoPath, remoteUrl } = ctx;
+	if (spec.kind === "pr") {
+		const repo = spec.repo ?? ctx.repo;
+		if (repo.toLowerCase() !== ctx.repo.toLowerCase())
+			throw new Error(`PR is in ${repo}, but the profile reviews ${ctx.repo}.`);
+		const info = await ghPrView(repo, spec.pr);
+		const headRef = `refs/or-review/pr/${spec.pr}`;
+		const baseRef = `refs/or-review/base/${info.baseRefName}`;
+		await fetchFrom(repoPath, remoteUrl, [
+			`+refs/pull/${spec.pr}/head:${headRef}`,
+			`+refs/heads/${info.baseRefName}:${baseRef}`,
+		]);
+		const head = await revParse(repoPath, headRef);
+		if (head !== info.headRefOid)
+			console.warn(`note: fetched head ${head.slice(0, 12)} differs from GitHub's ${info.headRefOid.slice(0, 12)}; reviewing the fetched one.`);
+		// The diff GitHub shows: from the merge-base with the base branch.
+		const base = (await git(repoPath, ["merge-base", baseRef, head])).trim();
+		const stats = await diffStats(repoPath, base, head);
+		return {
+			kind: "pr",
+			repo,
+			pr: spec.pr,
+			title: info.title,
+			url: info.url,
+			base,
+			head,
+			...stats,
+			intentText: `Title: ${info.title}\n\n${info.body ?? ""}`.trim(),
+		};
+	}
+
+	const [baseRev, headRev] = spec.kind === "commit" ? [`${spec.rev}^`, spec.rev] : [spec.base, spec.head];
+	await ensureCommit(repoPath, remoteUrl, spec.kind === "commit" ? spec.rev : spec.head);
+	if (spec.kind === "range") await ensureCommit(repoPath, remoteUrl, spec.base);
+	const head = await revParse(repoPath, headRev);
+	const base = await revParse(repoPath, baseRev);
+	const stats = await diffStats(repoPath, base, head);
+	const messages = await gitRaw(repoPath, ["log", "--format=%B%n---", `${base}..${head}`]);
+	const subject = (await git(repoPath, ["log", "-1", "--format=%s", head])).trim();
+	return {
+		kind: spec.kind,
+		repo: ctx.repo,
+		title: subject,
+		base,
+		head,
+		...stats,
+		intentText: messages.stdout.trim(),
+	};
+}
