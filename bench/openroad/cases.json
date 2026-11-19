@@ -1,0 +1,482 @@
+[
+  {
+    "id": "odb-modnet-name-collision",
+    "Commit": "4942ac1918392011ea766b7ef101f8c11e26e8f1",
+    "Fixed-by": "f5d83b1b026fc9d976ef3120c68a9bd46cdebd54",
+    "subsystem": "odb",
+    "lane": "hier-netlist",
+    "problem_description": "dbNet::insertBufferBeforeLoads connects the new buffer's input to an existing hierarchical net found by looking up the flat net's base name in the target module (dbModule::getModNet(getBaseName(name))). When a different dbModNet in that module happens to share the base name, the buffer input is attached to the wrong dbModNet, corrupting hierarchical connectivity. The correct net is the one related to this flat net (findRelatedModNets), not one matched by name.",
+    "buggy_locations": [
+      {
+        "file": "src/odb/src/db/dbNet.cpp",
+        "line": 3534
+      }
+    ],
+    "confidence": "high",
+    "notes": "Fix's removed lines blame to Commit, which added the name-based lookup together with port punching."
+  },
+  {
+    "id": "est-swapmaster-modnet-callback",
+    "Commit": "f1cdfe7abe131597d3e20f49271e97e1f002e32d",
+    "Fixed-by": "534300633ed20cfb4662d2d6e345893a47e2b482",
+    "subsystem": "est",
+    "lane": "hier-netlist",
+    "problem_description": "OdbCallBack::inDbInstSwapMasterAfter walks the swapped instance's pins and obtains the flat dbNet with dbNetwork::flatNet(net) before invalidating parasitics. In a hierarchical design the sta Net may actually be a dbModNet, for which flatNet does not return the corresponding flat dbNet, so the wrong or a null net is passed on to parasiticsInvalid and the null case is dereferenced.",
+    "buggy_locations": [
+      {
+        "file": "src/est/src/OdbCallBack.cpp",
+        "line": 135
+      }
+    ],
+    "confidence": "medium",
+    "notes": "Commit created the callbacks file; the hierarchy handling matured later, so the bug may be a latent gap rather than an immediate defect."
+  },
+  {
+    "id": "odb-findmodnet-all-tokens",
+    "Commit": "2349e955feb11e91974a7b055fae0e9494c52a14",
+    "Fixed-by": "399fb69e64bc1335f64abfceb9323066520ccd8f",
+    "subsystem": "odb",
+    "lane": "hier-netlist",
+    "problem_description": "dbBlock::findModNet(hierarchical_name) splits the path into tokens and is meant to descend through all but the last token (the net name). The loop iterates over every token, so it also tries to find a module instance named after the net, failing or descending into the wrong module, and a master of a module instance is not null-checked. Lookups of hierarchical net names return nullptr or a wrong result.",
+    "buggy_locations": [
+      {
+        "file": "src/odb/src/db/dbBlock.cpp",
+        "line": 2072
+      }
+    ],
+    "confidence": "high",
+    "notes": "The comment above the loop says it iterates to the second to last token; the loop does not."
+  },
+  {
+    "id": "odb-port-reuse-name-lookup",
+    "Commit": "2cbdca47021595e9bc3c22c4c340f91d26973208",
+    "Fixed-by": "28d4b11f2912313fb5342cdaf18bc240ee03982a",
+    "subsystem": "odb",
+    "lane": "hier-netlist",
+    "problem_description": "createHierarchicalConnection (port punching for insertBufferBeforeLoads) tries to reuse an existing port: for each boundary port of a candidate ModNet it looks up the parent's ModITerm by the port's name (parent_mod_inst->findModITerm(bterm->getName())). Name equality is not the port to pin mapping, so an unrelated or missing ModITerm is picked and the wrong existing path is reused, giving a wrong hierarchical connection.",
+    "buggy_locations": [
+      {
+        "file": "src/odb/src/db/dbNet.cpp",
+        "line": 421
+      }
+    ],
+    "confidence": "medium",
+    "notes": "Reuse loop was added by Commit; also touched by 4942ac1918 (original port punching). Medium because of the two candidates."
+  },
+  {
+    "id": "dbsta-sanity-driver-cast",
+    "Commit": "c7a24e4ed203284e07c36ad2743930d1bd73733b",
+    "Fixed-by": "29b13378c50e9a39b66410feafc2040c560bfbca",
+    "subsystem": "dbSta",
+    "lane": "hier-netlist",
+    "problem_description": "dbNetwork::checkSanityNetDrvrPinMapConsistency iterates the driver objects recorded for a net and converts each with static_cast<dbITerm*>. Drivers can also be dbBTerms (top-level ports) or dbModITerms, so the cast reinterprets the wrong object type and yields garbage pins or invalid memory access, making the sanity check report false inconsistencies or crash on hierarchical designs.",
+    "buggy_locations": [
+      {
+        "file": "src/dbSta/src/dbNetwork.cc",
+        "line": 4751
+      }
+    ],
+    "confidence": "high",
+    "notes": "Removed cast line blames to Commit, which introduced the sanity checker."
+  },
+  {
+    "id": "dbsta-hierconnect-load-pins",
+    "Commit": "3df5dee788b629060e1af62ce44e7831eb5fe5d2",
+    "Fixed-by": "65a881d0e01e3aac2998306d2fd0f0fed59b1d48",
+    "subsystem": "dbSta",
+    "lane": "hier-netlist",
+    "problem_description": "dbEditHierarchy::hierarchicalConnect determines the load pins reachable through a destination hierarchical pin by taking the flat net related to the dest ModITerm's ModNet and scanning all its ITerms. That flat net can contain loads that are not in the destination pin's hierarchy (other modules sharing the flat net), so wrong load pins are collected and wired; the loads must come from the net on the child ModBTerm side.",
+    "buggy_locations": [
+      {
+        "file": "src/dbSta/src/dbEditHierarchy.cc",
+        "line": 457
+      }
+    ],
+    "confidence": "medium",
+    "notes": "Commit is a large hierarchy-editing change; blame of the removed lines points at it."
+  },
+  {
+    "id": "odb-port-reuse-missing-direction",
+    "Commit": "2cbdca47021595e9bc3c22c4c340f91d26973208",
+    "Fixed-by": "6ca7aaac73413dbefb36ea8ab0bb5645c7a98733",
+    "subsystem": "odb",
+    "lane": "hier-netlist",
+    "problem_description": "When createHierarchicalConnection scans an existing ModNet in the module for a reusable port path, it accepts any of the net's ModBTerms. Output or inout ports are accepted as if they were inputs, so the new buffer's load is connected through a port that drives out of the module (or the direction of the punched path is wrong), producing incorrect hierarchical connectivity in insertBufferBeforeLoads.",
+    "buggy_locations": [
+      {
+        "file": "src/odb/src/db/dbNet.cpp",
+        "line": 420
+      }
+    ],
+    "confidence": "medium",
+    "notes": "Same reuse loop as odb-port-reuse-name-lookup, a different defect (missing condition) fixed later."
+  },
+  {
+    "id": "odb-unfolded-model-leak",
+    "Commit": "498f919cb500c0830f3db78dd4a7607eedd5ce70",
+    "Fixed-by": "f55067878d3fb5bcdd66d1e3ae017b4f6b093c11",
+    "subsystem": "odb",
+    "lane": "lifetime-state",
+    "problem_description": "dbDatabase::constructUnfoldedModel allocates a new UnfoldedModel and stores it in the database's unfolded_model_ pointer without deleting the previous one. It is invoked every time a 3DBlox design is read, so each rebuild leaks the old model; the extra global mutex around it protects nothing useful.",
+    "buggy_locations": [
+      {
+        "file": "src/odb/src/db/dbDatabase.cpp",
+        "line": 699
+      }
+    ],
+    "confidence": "medium",
+    "notes": "Candidate 94cc4d9d19 (its parent) made the model persistent; the leak appears with the construct API."
+  },
+  {
+    "id": "odb-mergemodnet-dangling",
+    "Commit": "ac5d0590b575b120e36f21a89677a2a39317f7c6",
+    "Fixed-by": "b9cda722332b1b04b675e6abf0d746cca904d96c",
+    "subsystem": "odb",
+    "lane": "lifetime-state",
+    "problem_description": "dbModNet::mergeModNet (and dbNet::mergeNet) move every terminal of the merged-away net onto the surviving net but leave the merged-away net's own terminal lists (iterms, bterms, moditerms, modbterms) populated. The stale lists keep pointing at terminals now owned by the other net, so later destroying or walking the merged net touches dangling or foreign objects.",
+    "buggy_locations": [
+      {
+        "file": "src/odb/src/db/dbModNet.cpp",
+        "line": 525
+      }
+    ],
+    "confidence": "medium",
+    "notes": "Fix touches both mergeModNet and mergeNet; blame covers mergeModNet only."
+  },
+  {
+    "id": "rsz-pathgroup-endlist-leak",
+    "Commit": "f3beba61bddaaceef7f8b2902d04b1ba7e0a148c",
+    "Fixed-by": "bbc74b7d170f09cdac6ecb8c8e67d1682785705c",
+    "subsystem": "rsz",
+    "lane": "lifetime-state",
+    "problem_description": "PathGroupFilter::groupSlack obtains a vector of sta::PathEnd* (heap objects the caller owns) and returns ends[0]->slack(sta_) without deleting any of them. Every call leaks all collected path ends, which accumulates during repair_timing.",
+    "buggy_locations": [
+      {
+        "file": "src/rsz/src/PathGroupFilter.cc",
+        "line": 423
+      }
+    ],
+    "confidence": "high",
+    "notes": "Fix's removed lines blame to Commit."
+  },
+  {
+    "id": "rsz-empty-eco-undo",
+    "Commit": "ed936acb417728e71bba568ef091049bcad8b2ee",
+    "Fixed-by": "70bc87b4d1ecbed1580a5296de144b223721193d",
+    "subsystem": "rsz",
+    "lane": "lifetime-state",
+    "problem_description": "Resizer::journalRestore handles the case where the open ECO journal is empty by calling dbDatabase::endEco, which closes the journal but does not discard it. The correct operation is undoEco; with endEco the journal state stays inconsistent (an empty finished ECO stays on the stack) and later begin/end/undo calls mismatch.",
+    "buggy_locations": [
+      {
+        "file": "src/rsz/src/Resizer.cc",
+        "line": 4632
+      }
+    ],
+    "confidence": "medium",
+    "notes": "Medium: the commit introduced the journal restore path; the original intent may have been endEco."
+  },
+  {
+    "id": "odb-journal-append-indices",
+    "Commit": "dbc8870d19fbde51b69c1d5cf6f3764fc3faccb9",
+    "Fixed-by": "a8c07373a8208020274db9a2986335e0322d2d32",
+    "subsystem": "odb",
+    "lane": "lifetime-state",
+    "problem_description": "dbJournalLog::append concatenates another journal's raw data onto this one without adjusting the action index table stored at the end of the log. Entries from the appended log keep indices relative to the other log, so undoing or replaying the merged journal jumps to wrong offsets and restores the wrong actions.",
+    "buggy_locations": [
+      {
+        "file": "src/odb/src/db/dbJournalLog.cpp",
+        "line": 245
+      }
+    ],
+    "confidence": "high",
+    "notes": "Fix's removed lines blame to Commit."
+  },
+  {
+    "id": "grt-cugr-pending-deleted-nets",
+    "Commit": "f1577eeb96686e18d21e9b7ef2ce82e8580a2cef",
+    "Fixed-by": "cfa01f93e64fd35d0519294c4109d0b8a1b87f09",
+    "subsystem": "grt",
+    "lane": "lifetime-state",
+    "problem_description": "The db callback inDbNetDestroy records the destroyed dbNet* in a pending set and CUGR removes the nets later at endIncremental. By then the dbNet object has been freed (possibly its address reused during the ECO), so removeNet is called with a dangling pointer. Net removal must be handled synchronously when the net is destroyed.",
+    "buggy_locations": [
+      {
+        "file": "src/grt/src/GlobalRouter.cpp",
+        "line": 6388
+      }
+    ],
+    "confidence": "medium",
+    "notes": "The pending set and its deferred processing were added by Commit."
+  },
+  {
+    "id": "pad-gridgraphedge-order",
+    "Commit": "5f0b152b800e67373294e9aacdd1e000e5a9d919",
+    "Fixed-by": "f11f92229c3a872534d9b4996a7c1c783ab54f57",
+    "subsystem": "pad",
+    "lane": "determinism",
+    "problem_description": "RDLRouter collects the edges to remove around terminal access points in std::set<GridGraphEdge> containers (and commitRoute does likewise). The boost edge descriptor's operator< compares a heap property pointer, so iteration order depends on allocation addresses; removing edges in that order makes the routed RDL differ between runs or builds.",
+    "buggy_locations": [
+      {
+        "file": "src/pad/src/RDLRouter.cpp",
+        "line": 352
+      }
+    ],
+    "confidence": "medium",
+    "notes": "Commit added the remove_edges sets and the cleanup iteration; a std::set<GridGraphEdge> already existed in older helpers (renamed by 1f5ef00255)."
+  },
+  {
+    "id": "pad-inst-order",
+    "Commit": "94085b426c419c86576a5bcfaff184199f008c85",
+    "Fixed-by": "151b29297a13465fdb52a707db2673bf77ddedfd",
+    "subsystem": "pad",
+    "lane": "determinism",
+    "problem_description": "PlacerPadPlacer::place places the fixed pad locations by iterating the pad_positions container, which is keyed by dbInst pointer. The visiting order follows pointer values, so pad placement and the debug/legalization sequence vary between runs; the loop must walk instances in a stable order.",
+    "buggy_locations": [
+      {
+        "file": "src/pad/src/PadPlacer.cpp",
+        "line": 982
+      }
+    ],
+    "confidence": "medium",
+    "notes": "Fix's removed lines blame to Commit."
+  },
+  {
+    "id": "syn-target-sort-tiebreak",
+    "Commit": "5243bfe893513f25813c878cb1751451d584cbb2",
+    "Fixed-by": "9469ea11cf46d2423d420636e28167bf20aa1355",
+    "subsystem": "syn",
+    "lane": "determinism",
+    "problem_description": "buildIndex sorts map targets by the tuple (fingerprint, cell area, cell name). Two targets can be the same cell reached with different pin permutations and compare equal, and std::ranges::sort is not stable, so their relative order, and hence the mapping chosen, is unspecified and can vary. The comparator needs a complete tie-break including the permutation.",
+    "buggy_locations": [
+      {
+        "file": "src/syn/src/flow/target_index.cc",
+        "line": 243
+      }
+    ],
+    "confidence": "high",
+    "notes": "Fix's removed lines blame to Commit."
+  },
+  {
+    "id": "drt-pa-pattern-map-race",
+    "Commit": "5b1cbf47ac7e98b95188fd28533dd93319ef71eb",
+    "Fixed-by": "5d21c9e006746c22fec427c6dbfde4560941e9bc",
+    "subsystem": "drt",
+    "lane": "determinism",
+    "problem_description": "FlexPA::prepPatternInst, run by parallel threads, inserts into the shared unordered_map unique_inst_patterns_ for its unique class inside an omp critical section while other threads concurrently look up and push_back into the same map through operator[]. Inserting rehashes or modifies the map under readers, which is a data race giving crashes or lost patterns. The map must be fully populated before the parallel region.",
+    "buggy_locations": [
+      {
+        "file": "src/drt/src/pa/FlexPA_acc_pattern.cpp",
+        "line": 63
+      }
+    ],
+    "confidence": "medium",
+    "notes": "Commit introduced the incremental pin access pattern code with the per-thread insertion."
+  },
+  {
+    "id": "rcx-corner-table-overflow",
+    "Commit": "077212f8ba5a2cad1726479c4187b06f42724c8e",
+    "Fixed-by": "aa937409ebfe615fdff9fd1433a41a78adc5a4fd",
+    "subsystem": "rcx",
+    "lane": "memory-numerics",
+    "problem_description": "parseRules copies each extraction corner's model index into a fixed local array uint32_t corner_table[10] with no bound check. A corner table with more than ten corners writes past the end of the stack array (stack buffer overflow) before it is passed to readRules.",
+    "buggy_locations": [
+      {
+        "file": "src/rcx/src/netRC.cpp",
+        "line": 1502
+      }
+    ],
+    "confidence": "high",
+    "notes": "Fix's removed lines blame to Commit."
+  },
+  {
+    "id": "rsz-repairnetwire-truncation",
+    "Commit": "d9b131d64ee6899b81eb2dce7e4991d732d5f5ef",
+    "Fixed-by": "191a654f8a1a80abb91fa437d3a849f4649460c4",
+    "subsystem": "rsz",
+    "lane": "memory-numerics",
+    "problem_description": "In RepairDesign::repairNetWire, progress along the wire is detected with zero_advance = (buf_dist <= 0.0), but the remaining length is an integer DBU quantity updated as length -= buf_dist. A fractional buf_dist strictly between 0 and 1 truncates to zero, so no progress is made, the zero-advance test does not fire, and the recursion never terminates (stack overflow).",
+    "buggy_locations": [
+      {
+        "file": "src/rsz/src/RepairDesign.cc",
+        "line": 1601
+      }
+    ],
+    "confidence": "high",
+    "notes": "Fix's removed lines blame to Commit."
+  },
+  {
+    "id": "odb-insertbuffer-null-basename",
+    "Commit": "2e19f094fa7116caa6dfdde4c830659504d6ca7f",
+    "Fixed-by": "342b714f3727ac62799b657897211d61e76f7830",
+    "subsystem": "odb",
+    "lane": "memory-numerics",
+    "problem_description": "dbInsertBuffer::insertBufferSimple and insertBufferBeforeLoads store the caller's base-name arguments directly into new_buf_base_name_ and new_net_base_name_. Callers such as insert_buffer without -buffer_name/-net_name pass nullptr, which overwrites the default base names; makeNewName later does strlen on the null pointer and segfaults.",
+    "buggy_locations": [
+      {
+        "file": "src/odb/src/db/dbInsertBuffer.cpp",
+        "line": 93
+      }
+    ],
+    "confidence": "high",
+    "notes": "Fix's removed lines blame to Commit."
+  },
+  {
+    "id": "rsz-slackbudget-vertex-id",
+    "Commit": "7cabee91a286e678e1ab9df8dc5a5ab0aeb8b29f",
+    "Fixed-by": "0b9d52c05557d81a0890631c0103507bcc270b5c",
+    "subsystem": "rsz",
+    "lane": "memory-numerics",
+    "problem_description": "GlobalSizingPolicy::computeSlackBudgets sizes its per-vertex arrays as graph_->vertexCount() + 1 and indexes them with sta vertex ids. Vertex ids are not dense (deleted vertices leave gaps), so ids can exceed the count and index past the end of the arrays.",
+    "buggy_locations": [
+      {
+        "file": "src/rsz/src/policy/GlobalSizingPolicy.cc",
+        "line": 463
+      }
+    ],
+    "confidence": "high",
+    "notes": "Fix's removed lines blame to Commit."
+  },
+  {
+    "id": "rsz-repairendhold-null-before-guard",
+    "Commit": "b5ae01456298a2c4b16591439a1f39bbdf0e2ee4",
+    "Fixed-by": "2dae83cc0ecf34abdb084677ce0eb936e0e1e5f8",
+    "subsystem": "rsz",
+    "lane": "memory-numerics",
+    "problem_description": "RepairHold::repairEndHold calls end_path->mode(sta_) on the result of vertexWorstSlackPath immediately, and only afterwards checks if (end_path). When no worst path exists the pointer is null and is dereferenced before the guard.",
+    "buggy_locations": [
+      {
+        "file": "src/rsz/src/RepairHold.cc",
+        "line": 546
+      }
+    ],
+    "confidence": "high",
+    "notes": "Fix's removed lines blame to Commit."
+  },
+  {
+    "id": "cugr-ap-out-of-bounds",
+    "Commit": "f2a207e98649899c3621d067ccdf596644d99a4f",
+    "Fixed-by": "ac66605a934d5b01e86616705e4a8cfd2745bea3",
+    "subsystem": "grt",
+    "lane": "memory-numerics",
+    "problem_description": "GridGraph::findODBAccessPoints converts an ODB access point's DBU position into grid coordinates by dividing by the gcell size, without clamping. An access point on the upper boundary of the die produces an index equal to the grid size, which is out of range for later grid lookups.",
+    "buggy_locations": [
+      {
+        "file": "src/grt/src/cugr/src/GridGraph.cpp",
+        "line": 387
+      }
+    ],
+    "confidence": "high",
+    "notes": "Fix's removed lines blame to Commit."
+  },
+  {
+    "id": "dft-null-liberty-cell",
+    "Commit": "c950307c1eeffebde769060e68e54340bca3b96e",
+    "Fixed-by": "cde71ab4769cb62077173ef1b4b325adb18f125f",
+    "subsystem": "dft",
+    "lane": "memory-numerics",
+    "problem_description": "IdentifyCell gets a LibertyCell for the instance's master and immediately calls liberty_cell->hasSequentials(). Masters without a liberty cell (for example blocks or cells missing from the libraries) return nullptr, so the call dereferences null.",
+    "buggy_locations": [
+      {
+        "file": "src/dft/src/cells/ScanCellFactory.cpp",
+        "line": 87
+      }
+    ],
+    "confidence": "high",
+    "notes": "Fix's removed lines blame to Commit."
+  },
+  {
+    "id": "rsz-skewbudget-restore-latency",
+    "Commit": "6a0a2a290f749b420c4a74e180b735609a362c4a",
+    "Fixed-by": "93f7ca8d3cf2a7d9d373397c64cdd81200027f57",
+    "subsystem": "rsz",
+    "lane": "core",
+    "problem_description": "In Resizer::computeSkewBudget's restore_pin_latency, a pin that was originally set_propagated_clock is restored by re-applying set_propagated_clock and returning early, on the assumption that propagated pins never carry set_clock_latency. A pin can have both a propagated flag and per-clock latency annotations, so the per-clock latencies are lost after the skew budget is restored. The per-clock latencies must be restored before re-applying the propagated flag.",
+    "buggy_locations": [
+      {
+        "file": "src/rsz/src/Resizer.cc",
+        "line": 6402
+      }
+    ],
+    "confidence": "medium",
+    "notes": "Commit preserves pin level propagation; the early return embeds the faulty assumption."
+  },
+  {
+    "id": "dpl-master-symmetry-check",
+    "Commit": "3af247725f95212919d0058eb738058bb9b6fe05",
+    "Fixed-by": "93cdc66267b85a8bff1921ee008ef1c235313181",
+    "subsystem": "dpl",
+    "lane": "core",
+    "problem_description": "Opendp::checkMasterSym decides whether an orientation is allowed for a master by comparing the symmetry value for equality against single flag combinations (X, Y, X|Y, unknown) in an if chain. The symmetry is a bitmask, so combinations including ROT90 fall to the default branch, and R90/R270/MXR90/MYR90 orientations are rejected or mis-accepted regardless of the master's declared symmetry.",
+    "buggy_locations": [
+      {
+        "file": "src/dpl/src/Place.cpp",
+        "line": 973
+      }
+    ],
+    "confidence": "high",
+    "notes": "Fix's removed lines blame to Commit."
+  },
+  {
+    "id": "gpl-diverge-condition-order",
+    "Commit": "4d5ef197aae3d04fe75a83963d6f8023557514fd",
+    "Fixed-by": "50b3821003d786085b19994c0a8e927e81a04f3e",
+    "subsystem": "gpl",
+    "lane": "core",
+    "problem_description": "NesterovPlace::isDiverged evaluates tryRoutabilityDivergeRecovery(curA) before checking !npVars_.disableRevertIfDiverge. The recovery function has side effects (it counts attempts, reverts to the routability snapshot and may clear is_routability_need_), so with revert disabled it still runs and mutates placement state; the disable flag must be tested first.",
+    "buggy_locations": [
+      {
+        "file": "src/gpl/src/nesterovPlace.cpp",
+        "line": 675
+      }
+    ],
+    "confidence": "high",
+    "notes": "Fix's removed lines blame to Commit."
+  },
+  {
+    "id": "grt-used-ggrid-h-v",
+    "Commit": "76733fca7c0b71c105c8888133629ca86bb7643e",
+    "Fixed-by": "96c63369ef21887ddde4533e9bc923a3efed0966",
+    "subsystem": "grt",
+    "lane": "core",
+    "problem_description": "Graph2D::updateEstUsageH records a gcell with positive horizontal usage in v_used_ggrid_ instead of h_used_ggrid_ (copy and paste from the vertical version), so the horizontal used-grid set stays incomplete and the vertical one is polluted, giving wrong congestion resets.",
+    "buggy_locations": [
+      {
+        "file": "src/grt/src/fastroute/src/graph2d.cpp",
+        "line": 195
+      }
+    ],
+    "confidence": "high",
+    "notes": "Fix's removed lines blame to Commit."
+  },
+  {
+    "id": "est-pin-layer-nonrouting",
+    "Commit": "7a9a9213a682cedc3e3611a065a01c248206903e",
+    "Fixed-by": "f10e36a6555075a35c7bc80fd76fde70e2541ab7",
+    "subsystem": "est",
+    "lane": "core",
+    "problem_description": "EstimateParasitics::getPinLayer finds the lowest routing layer among an iterm's geometries by comparing getRoutingLevel() but does not filter on layer type. Non-routing layers (cut or masterslice) report level 0, so they win the minimum and the pin layer is detected wrongly.",
+    "buggy_locations": [
+      {
+        "file": "src/est/src/EstimateParasitics.cpp",
+        "line": 809
+      }
+    ],
+    "confidence": "high",
+    "notes": "Fix's removed lines blame to Commit."
+  },
+  {
+    "id": "mpl-hardmacro-realx-orient",
+    "Commit": "d776af316dcbfc25332aefe15660b6318ff1a29e",
+    "Fixed-by": "e60d363ac535b66023b714859672c2cfa2520d6a",
+    "subsystem": "mpl",
+    "lane": "core",
+    "problem_description": "HardMacro::getRealX and getRealY choose which halo side offsets the macro's position by orientation, but the cases are swapped: getRealX lists MX with R180 where it must be MY, and getRealY lists MY where it must be MX. Mirrored macros report their real coordinates offset by the wrong halo.",
+    "buggy_locations": [
+      {
+        "file": "src/mpl/src/object.cpp",
+        "line": 810
+      }
+    ],
+    "confidence": "high",
+    "notes": "Fix's removed lines blame to Commit."
+  }
+]
