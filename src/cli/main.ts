@@ -1,9 +1,10 @@
 #!/usr/bin/env bun
 /** The `or-review` command. */
-import { existsSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { runBench } from "../bench/bench.ts";
+import { compareRuns } from "../bench/compare.ts";
 import { OR_REVIEW_HOME, resolveModel } from "../core/agent.ts";
 import { loadProfile } from "../core/profile.ts";
 import { review, TOOL_VERSION } from "../core/review.ts";
@@ -20,6 +21,8 @@ Usage:
   or-review --commit <sha>             review one commit
   or-review --range <base>..<head>     review a range (e.g. your branch before opening a PR)
   or-review bench [--only id,id]       run the benchmark and report recall
+                  [--resume <run-dir>] continue an interrupted run in its directory
+  or-review bench-compare <dir>...     compare benchmark runs: recall, tokens, tools, time, cost
   or-review doctor                     check the setup
   or-review config                     print the resolved configuration
 
@@ -28,6 +31,7 @@ Options:
   --profile <name|dir> review profile (default openroad)
   --model <p/id>       one model for every stage, e.g. google/gemini-4-neon (or OR_REVIEW_MODEL)
   --concurrency <n>    agent sessions in flight (default 4)
+  --mode pipeline|solo the full pipeline, or one reviewer in one session (default pipeline)
   --cases <file>       benchmark cases (default bench/<profile>/cases.json)
   --json               print findings.json to stdout instead of the summary
 
@@ -92,6 +96,8 @@ async function main(argv: string[]): Promise<number> {
 			concurrency: { type: "string" },
 			cases: { type: "string" },
 			only: { type: "string" },
+			resume: { type: "string" },
+			mode: { type: "string" },
 			json: { type: "boolean" },
 			help: { type: "boolean", short: "h" },
 			version: { type: "boolean" },
@@ -108,6 +114,20 @@ async function main(argv: string[]): Promise<number> {
 	const command = positionals[0];
 
 	if (command === "doctor") return doctor(cfg);
+	if (command === "bench-compare") {
+		const dirs = positionals.slice(1);
+		if (dirs.length === 0) die("bench-compare needs one or more benchmark run directories");
+		const md = compareRuns(dirs);
+		const outDir = join(OR_REVIEW_HOME, "bench");
+		mkdirSync(outDir, { recursive: true });
+		const out = join(outDir, `compare-${new Date().toISOString().replace(/[-:]/g, "").replace(/\..*$/, "")}.md`);
+		writeFileSync(out, md);
+		console.log(md);
+		log(`Written to ${out}`);
+		return 0;
+	}
+	const mode = values.mode ?? "pipeline";
+	if (mode !== "pipeline" && mode !== "solo") die(`--mode must be pipeline or solo, got ${mode}`);
 	if (command === "config") {
 		console.log(JSON.stringify({ config_file: CONFIG_PATH, home: OR_REVIEW_HOME, ...cfg }, null, 2));
 		return 0;
@@ -119,11 +139,13 @@ async function main(argv: string[]): Promise<number> {
 		const casesPath = values.cases ?? join(REPO_ROOT, "bench", profile.name, "cases.json");
 		const { dir, results } = await runBench({
 			casesPath,
+			resumeDir: values.resume,
 			only: values.only?.split(","),
 			repoPath: cfg.repoPath,
 			profile,
 			models: cfg.models,
 			concurrency: cfg.concurrency,
+			mode,
 			outRoot: join(OR_REVIEW_HOME, "bench"),
 			log,
 		});
@@ -146,13 +168,14 @@ async function main(argv: string[]): Promise<number> {
 
 	log(`Resolving ${spec.kind}…`);
 	const target = await resolveTarget(spec, { repoPath: cfg.repoPath, repo: profile.repo, remoteUrl: profile.remoteUrl });
-	log(`Reviewing ${target.base.slice(0, 12)}..${target.head.slice(0, 12)}: ${target.files.length} files, +${target.additions} −${target.deletions}; model ${cfg.models.default.model}`);
+	log(`Reviewing ${target.base.slice(0, 12)}..${target.head.slice(0, 12)}: ${target.files.length} files, +${target.additions} −${target.deletions}; model ${cfg.models.default.model}, ${mode}`);
 	const output = await review({
 		target,
 		repoPath: cfg.repoPath,
 		profile,
 		models: cfg.models,
 		concurrency: cfg.concurrency,
+		mode,
 		onEvent: (e) => {
 			if (e.type === "start") log(`  … ${e.stage}`);
 			if (e.type === "end")

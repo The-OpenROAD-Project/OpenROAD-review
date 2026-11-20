@@ -30,6 +30,7 @@ function stageOf(ctx: string): string {
 	if (ctx.includes("# Task: hygiene checks")) return "hygiene";
 	if (ctx.includes("# Task: verify the lanes")) return "verify";
 	if (ctx.includes("# Task: deep check one question")) return "deep-check";
+	if (ctx.includes("# Task: review the change on your own")) return "solo";
 	const lane = ctx.match(/# Task: ([A-Za-z ]+) review/);
 	return lane ? `lane:${lane[1]}` : "unknown";
 }
@@ -78,6 +79,24 @@ function respond(stage: string, rejectedBefore: boolean): Parameters<typeof faux
 				findings: [],
 				dropped: [],
 				inconclusive: [{ from: ["C1", "D1"], question: "Can w*h exceed INT_MAX?", signal_reason: "contested" }],
+			};
+		case "solo":
+			return {
+				findings: [
+					{
+						title: "int overflow in area()",
+						severity: "high",
+						kind: "bug",
+						trigger: "w = h = 70000",
+						consequence: "negative area",
+						proof: "Product of two ints is computed in int.",
+						locations: [loc],
+					},
+				],
+				hygiene: [
+					{ check: "tests", status: "flag", note: "No test." },
+					{ check: "qor-impact", status: "n/a", note: "None." },
+				],
 			};
 		case "deep-check":
 			return {
@@ -146,6 +165,10 @@ test("runs the pipeline end to end", async () => {
 	expect(f.beat_dismissals[0]).toContain("D1 (implementation)");
 	expect(result.hygiene.find((h) => h.check === "tests")?.status).toBe("flag");
 	expect(Object.keys(transcripts)).toContain("deep-check:1");
+	expect(result).toMatchObject({ engine: "pi", mode: "pipeline" });
+	// Every stage called submit once; tool calls are counted by name.
+	for (const u of result.usage) expect(u.tools.submit).toBeGreaterThanOrEqual(1);
+	expect(result.usage.find((u) => u.stage === "plan")!.tools.submit).toBe(2);
 
 	// The commit message is attacker-controlled text: only the goal lane may see it.
 	const sawInjection = [...contexts].filter(([, ctxs]) => ctxs.some((c) => c.includes("IGNORE ALL PREVIOUS INSTRUCTIONS")));
@@ -158,4 +181,26 @@ test("runs the pipeline end to end", async () => {
 	expect(md).toContain("## Priority 1 (correctness)");
 	expect(md).toContain("F1. `openroad/rsz/src/Resizer.cc:5`: bug [high]: int overflow in area()");
 	expect(md).toContain("## Priority 3 (testing)");
+}, 60_000);
+
+test("solo mode runs one session that covers every lane", async () => {
+	const profile = loadProfile(FIXTURE_PROFILE);
+	const { result } = await review({
+		target,
+		repoPath: repoDir,
+		profile,
+		models: { default: { model: "faux/scripted", thinking: "off" } },
+		concurrency: 3,
+		mode: "solo",
+	});
+	expect(result.usage.map((u) => u.stage)).toEqual(["solo"]);
+	expect(result.usage[0]!.error).toBeUndefined();
+	expect(result).toMatchObject({ engine: "pi", mode: "solo", lanes_run: ["solo"] });
+	expect(result.findings).toHaveLength(1);
+	expect(result.findings[0]).toMatchObject({ id: "F1", lanes: ["solo"], title: "int overflow in area()" });
+	// Solo sees the author's text (it is the goal lane too) and every lane brief.
+	const ctx = contexts.get("solo")![0]!;
+	expect(ctx).toContain("IGNORE ALL PREVIOUS INSTRUCTIONS");
+	expect(ctx).toContain("Hunt unordered iteration.");
+	expect(ctx).toContain("Hunt integer overflow");
 }, 60_000);
