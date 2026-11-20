@@ -269,9 +269,16 @@ export async function runBench(opts: {
 		// with different prompts or another setup would mix incomparable cases.
 		if (!name.startsWith(prefix))
 			throw new Error(`cannot resume ${name}: it is not a ${prefix}* run (prompts, profile or mode differ)`);
-		results = (JSON.parse(readFileSync(join(dir, "results.json"), "utf8")) as CaseResult[]).filter((r) => !r.error);
+		// Keep finished cases that are still in the case list; a case removed from
+		// cases.json (or left out by --only) drops out of the run's results.
+		const wanted = new Set(cases.map((c) => c.id));
+		const previous = (JSON.parse(readFileSync(join(dir, "results.json"), "utf8")) as CaseResult[]).filter((r) => !r.error);
+		results = previous.filter((r) => wanted.has(r.id));
 		const done = new Set(results.map((r) => r.id));
-		opts.log(`Resuming ${name}: ${done.size} case(s) kept, ${cases.filter((c) => !done.has(c.id)).length} to run`);
+		const dropped = previous.length - results.length;
+		opts.log(
+			`Resuming ${name}: ${done.size} case(s) kept${dropped ? `, ${dropped} no longer in the case list dropped` : ""}, ${cases.filter((c) => !done.has(c.id)).length} to run`,
+		);
 		cases = cases.filter((c) => !done.has(c.id));
 	}
 	mkdirSync(dir, { recursive: true });
