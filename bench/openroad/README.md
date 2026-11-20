@@ -48,19 +48,20 @@ bug itself (trigger, consequence, function) and does not quote the fix's patch.
 
 Cases are left out when the fix is a comment, message-id, build or compile fix, when
 the introducing commit is mostly unrelated churn (for example a 11k-line refactor),
-when the bug is in GUI or debug-only code, or when the pairing is only plausible
-(low confidence).
+when the bug is in GUI or debug-only code, when the pairing is only plausible
+(low confidence), or when the fix was later reverted (check the fix's file history
+after `Fixed-by`: a "fix" that was itself a bug means there was no bug).
 
 ## Lanes
 
 | Lane | Cases | high | medium |
 | --- | --- | --- | --- |
 | hier-netlist | 7 | 3 | 4 |
-| lifetime-state | 6 | 2 | 4 |
+| lifetime-state | 5 | 1 | 4 |
 | determinism | 4 | 1 | 3 |
 | memory-numerics | 7 | 7 | 0 |
 | core | 6 | 5 | 1 |
-| total | 30 | 18 | 12 |
+| total | 29 | 17 | 12 |
 
 The lane is the profile lane expected to catch the bug (`core` for the always-on
 lanes). It is for reporting only; the run does not see it.

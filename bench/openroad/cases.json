@@ -144,22 +144,6 @@
     "notes": "Fix touches both mergeModNet and mergeNet; blame covers mergeModNet only."
   },
   {
-    "id": "rsz-pathgroup-endlist-leak",
-    "Commit": "f3beba61bddaaceef7f8b2902d04b1ba7e0a148c",
-    "Fixed-by": "bbc74b7d170f09cdac6ecb8c8e67d1682785705c",
-    "subsystem": "rsz",
-    "lane": "lifetime-state",
-    "problem_description": "PathGroupFilter::groupSlack obtains a vector of sta::PathEnd* (heap objects the caller owns) and returns ends[0]->slack(sta_) without deleting any of them. Every call leaks all collected path ends, which accumulates during repair_timing.",
-    "buggy_locations": [
-      {
-        "file": "src/rsz/src/PathGroupFilter.cc",
-        "line": 423
-      }
-    ],
-    "confidence": "high",
-    "notes": "Fix's removed lines blame to Commit."
-  },
-  {
     "id": "rsz-empty-eco-undo",
     "Commit": "ed936acb417728e71bba568ef091049bcad8b2ee",
     "Fixed-by": "70bc87b4d1ecbed1580a5296de144b223721193d",
