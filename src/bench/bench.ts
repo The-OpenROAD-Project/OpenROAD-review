@@ -1,14 +1,18 @@
 /**
  * `or-review bench`: review every benchmark case's introducing commit, ask a
  * judge whether any finding is the known bug, and report recall overall, per
- * lane and per confidence. Findings also go to labels.csv, where a person marks
- * each one real or not to measure precision. (docs/benchmark-format.md)
+ * lane and per confidence, with the tokens, tool calls, time and cost each
+ * review took. Findings also go to labels.csv, where a person marks each one
+ * real or not to measure precision. (docs/benchmark-format.md)
+ *
+ * The judge runs on pi with the judge model, so runs in different modes or at
+ * different models are scored the same way.
  */
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { type Static, Type } from "typebox";
 import { Value } from "typebox/value";
-import { runStage } from "../core/agent.ts";
+import { piEngine, runStage } from "../core/agent.ts";
 import type { Profile } from "../core/profile.ts";
 import { type ModelConfig, fill, modelFor, prompt, review } from "../core/review.ts";
 import type { Finding, RunResult } from "../core/schema.ts";
@@ -34,16 +38,36 @@ const Judgement = Type.Object({
 	reasoning: Type.String(),
 });
 
+export type ModeName = "pipeline" | "solo";
+
+/** What a review consumed, summed over its stages (the judge excluded). */
+export interface CaseUsage {
+	input_tokens: number;
+	output_tokens: number;
+	thinking_tokens: number;
+	cache_read_tokens: number;
+	tool_calls: number;
+	tools: Record<string, number>;
+	cost_usd: number;
+	/** Wall-clock time of the review, stages in parallel. */
+	seconds: number;
+	stages: number;
+	failed_stages: number;
+}
+
 export interface CaseResult {
 	id: string;
 	lane: string;
 	confidence: string;
+	/** The harness that reviewed; older runs also hold "agy". */
+	engine: string;
+	mode: ModeName;
 	hit: boolean;
 	finding_id?: string;
 	reasoning: string;
 	findings: number;
-	cost_usd: number;
-	seconds: number;
+	usage: CaseUsage;
+	judge_cost_usd: number;
 	run?: RunResult;
 	error?: string;
 }
@@ -60,6 +84,33 @@ export function loadCases(path: string): BenchCase[] {
 	return raw as BenchCase[];
 }
 
+export function caseUsage(run: RunResult | undefined): CaseUsage {
+	const u: CaseUsage = {
+		input_tokens: 0,
+		output_tokens: 0,
+		thinking_tokens: 0,
+		cache_read_tokens: 0,
+		tool_calls: 0,
+		tools: {},
+		cost_usd: 0,
+		seconds: run?.totals.seconds ?? 0,
+		stages: 0,
+		failed_stages: 0,
+	};
+	for (const s of run?.usage ?? []) {
+		u.input_tokens += s.input_tokens;
+		u.output_tokens += s.output_tokens;
+		u.thinking_tokens += s.thinking_tokens ?? 0;
+		u.cache_read_tokens += s.cache_read_tokens;
+		u.tool_calls += s.tool_calls;
+		u.cost_usd += s.cost_usd;
+		u.stages++;
+		if (s.error) u.failed_stages++;
+		for (const [t, c] of Object.entries(s.tools ?? {})) u.tools[t] = (u.tools[t] ?? 0) + c;
+	}
+	return u;
+}
+
 function findingsForJudge(findings: Finding[]): string {
 	if (findings.length === 0) return "(no findings)";
 	return findings
@@ -72,9 +123,16 @@ function findingsForJudge(findings: Finding[]): string {
 
 export async function runCase(
 	c: BenchCase,
-	ctx: { repoPath: string; profile: Profile; models: ModelConfig; concurrency: number; log: (s: string) => void },
+	ctx: {
+		repoPath: string;
+		profile: Profile;
+		models: ModelConfig;
+		concurrency: number;
+		mode: ModeName;
+		log: (s: string) => void;
+	},
 ): Promise<CaseResult> {
-	const base = { id: c.id, lane: c.lane, confidence: c.confidence };
+	const base = { id: c.id, lane: c.lane, confidence: c.confidence, engine: piEngine.name, mode: ctx.mode };
 	try {
 		const spec = c.range
 			? { kind: "range" as const, base: c.range.split("..")[0]!, head: c.range.split("..").at(-1)! }
@@ -86,6 +144,7 @@ export async function runCase(
 			profile: ctx.profile,
 			models: ctx.models,
 			concurrency: ctx.concurrency,
+			mode: ctx.mode,
 			onEvent: (e) => e.type === "end" && ctx.log(`  ${c.id} ${e.stage}${e.usage.error ? ` FAILED: ${e.usage.error}` : ""}`),
 		});
 		const bug = `${c.problem_description}\n\nWhere: ${c.buggy_locations.map((l) => `${l.file}:${l.line}`).join(", ")}`;
@@ -106,17 +165,25 @@ export async function runCase(
 			finding_id: judge.output?.finding_id,
 			reasoning: judge.output?.reasoning ?? `judge failed: ${judge.usage.error}`,
 			findings: result.findings.length,
-			cost_usd: result.totals.cost_usd + judge.usage.cost_usd,
-			seconds: result.totals.seconds + judge.usage.seconds,
+			usage: caseUsage(result),
+			judge_cost_usd: judge.usage.cost_usd,
 			run: result,
 			error: judge.output ? undefined : judge.usage.error,
 		};
 	} catch (err) {
-		return { ...base, hit: false, reasoning: "", findings: 0, cost_usd: 0, seconds: 0, error: err instanceof Error ? err.message : String(err) };
+		return {
+			...base,
+			hit: false,
+			reasoning: "",
+			findings: 0,
+			usage: caseUsage(undefined),
+			judge_cost_usd: 0,
+			error: err instanceof Error ? err.message : String(err),
+		};
 	}
 }
 
-function pct(n: number, d: number): string {
+export function pct(n: number, d: number): string {
 	return d === 0 ? "n/a" : `${((100 * n) / d).toFixed(1)}%`;
 }
 
@@ -124,7 +191,14 @@ function csvCell(s: string): string {
 	return `"${s.replaceAll('"', '""')}"`;
 }
 
-export function summarize(results: CaseResult[], meta: { profile: Profile; models: ModelConfig; startedAt: string }): string {
+export function kTokens(n: number): string {
+	return n >= 1e6 ? `${(n / 1e6).toFixed(2)}M` : `${Math.round(n / 1000)}k`;
+}
+
+export function summarize(
+	results: CaseResult[],
+	meta: { profile: Profile; models: ModelConfig; startedAt: string; mode: ModeName },
+): string {
 	const scored = results.filter((r) => !r.error);
 	const hits = scored.filter((r) => r.hit).length;
 	const group = (key: "lane" | "confidence") => {
@@ -134,15 +208,21 @@ export function summarize(results: CaseResult[], meta: { profile: Profile; model
 			return `| ${k} | ${g.filter((r) => r.hit).length}/${g.length} | ${pct(g.filter((r) => r.hit).length, g.length)} |`;
 		});
 	};
-	const cost = results.reduce((s, r) => s + r.cost_usd, 0);
+	const sum = (f: (r: CaseResult) => number) => results.reduce((s, r) => s + f(r), 0);
+	const cost = sum((r) => r.usage.cost_usd);
 	const findings = scored.reduce((s, r) => s + r.findings, 0);
+	const tools: Record<string, number> = {};
+	for (const r of results) for (const [t, c] of Object.entries(r.usage.tools)) tools[t] = (tools[t] ?? 0) + c;
 	return [
-		`# Benchmark: ${meta.profile.name}@${meta.profile.fingerprint}`,
+		`# Benchmark: ${meta.profile.name}@${meta.profile.fingerprint}, pi ${meta.mode}`,
 		"",
 		`- Started ${meta.startedAt}; model ${meta.models.default.model} (${meta.models.default.thinking})${Object.keys(meta.models.stages ?? {}).length ? ", with per-stage overrides" : ""}`,
 		`- **Recall: ${hits}/${scored.length} (${pct(hits, scored.length)})**${results.length !== scored.length ? `, ${results.length - scored.length} case(s) errored and are not scored` : ""}`,
 		`- ${findings} findings in total (${(findings / Math.max(1, scored.length)).toFixed(1)} per case); label them in labels.csv for precision`,
-		`- Cost $${cost.toFixed(2)} ($${(cost / Math.max(1, results.length)).toFixed(2)} per case)`,
+		`- Review cost $${cost.toFixed(2)} at list price ($${(cost / Math.max(1, results.length)).toFixed(2)} per case), plus $${sum((r) => r.judge_cost_usd).toFixed(2)} judging`,
+		`- Tokens: ${kTokens(sum((r) => r.usage.input_tokens))} in, ${kTokens(sum((r) => r.usage.output_tokens))} out (${kTokens(sum((r) => r.usage.thinking_tokens))} thinking), ${kTokens(sum((r) => r.usage.cache_read_tokens))} cache read`,
+		`- ${sum((r) => r.usage.tool_calls)} tool calls; mean review time ${(sum((r) => r.usage.seconds) / Math.max(1, results.length) / 60).toFixed(1)} min`,
+		`- Tools: ${Object.entries(tools).sort((a, b) => b[1] - a[1]).map(([t, c]) => `${t} ${c}`).join(", ") || "none"}`,
 		"",
 		"| Lane | Hits | Recall |",
 		"|---|---|---|",
@@ -152,11 +232,11 @@ export function summarize(results: CaseResult[], meta: { profile: Profile; model
 		"|---|---|---|",
 		...group("confidence"),
 		"",
-		"| Case | Hit | Findings | Cost | Judge |",
-		"|---|---|---|---|---|",
+		"| Case | Hit | Findings | Tokens in/out | Tools | Min | Cost | Judge |",
+		"|---|---|---|---|---|---|---|---|",
 		...results.map(
 			(r) =>
-				`| ${r.id} | ${r.error ? "error" : r.hit ? `yes (${r.finding_id})` : "no"} | ${r.findings} | $${r.cost_usd.toFixed(2)} | ${(r.error ?? r.reasoning).replaceAll("|", "\\|").replaceAll("\n", " ").slice(0, 200)} |`,
+				`| ${r.id} | ${r.error ? "error" : r.hit ? `yes (${r.finding_id})` : "no"} | ${r.findings} | ${kTokens(r.usage.input_tokens)}/${kTokens(r.usage.output_tokens)} | ${r.usage.tool_calls} | ${(r.usage.seconds / 60).toFixed(1)} | $${r.usage.cost_usd.toFixed(2)} | ${(r.error ?? r.reasoning).replaceAll("|", "\\|").replaceAll("\n", " ").slice(0, 160)} |`,
 		),
 		"",
 	].join("\n");
@@ -169,24 +249,44 @@ export async function runBench(opts: {
 	profile: Profile;
 	models: ModelConfig;
 	concurrency: number;
+	mode: ModeName;
 	outRoot: string;
+	/** An interrupted run's directory: finished cases are kept, errored and missing ones run. */
+	resumeDir?: string;
 	log: (s: string) => void;
 }): Promise<{ dir: string; results: CaseResult[] }> {
 	const startedAt = new Date().toISOString();
 	let cases = loadCases(opts.casesPath);
 	if (opts.only?.length) cases = cases.filter((c) => opts.only!.includes(c.id));
-	const dir = join(opts.outRoot, `${opts.profile.name}-${opts.profile.fingerprint}-${startedAt.replace(/[-:]/g, "").replace(/\..*$/, "")}`);
+	const stamp = startedAt.replace(/[-:]/g, "").replace(/\..*$/, "");
+	const prefix = `${opts.profile.name}-${opts.profile.fingerprint}-${piEngine.name}-${opts.mode}-`;
+	let dir = join(opts.outRoot, `${prefix}${stamp}`);
+	let results: CaseResult[] = [];
+	if (opts.resumeDir) {
+		dir = opts.resumeDir;
+		const name = basename(dir.replace(/[\\/]+$/, ""));
+		// The directory name carries the profile fingerprint, engine and mode; resuming
+		// with different prompts or another setup would mix incomparable cases.
+		if (!name.startsWith(prefix))
+			throw new Error(`cannot resume ${name}: it is not a ${prefix}* run (prompts, profile or mode differ)`);
+		results = (JSON.parse(readFileSync(join(dir, "results.json"), "utf8")) as CaseResult[]).filter((r) => !r.error);
+		const done = new Set(results.map((r) => r.id));
+		opts.log(`Resuming ${name}: ${done.size} case(s) kept, ${cases.filter((c) => !done.has(c.id)).length} to run`);
+		cases = cases.filter((c) => !done.has(c.id));
+	}
 	mkdirSync(dir, { recursive: true });
-	const results: CaseResult[] = [];
 	// Cases run one at a time; each review already runs its stages in parallel.
 	for (const [i, c] of cases.entries()) {
-		opts.log(`[${i + 1}/${cases.length}] ${c.id} (${c.lane})`);
-		const r = await runCase(c, { ...opts, log: opts.log });
+		opts.log(`[${i + 1}/${cases.length}] ${c.id} (${c.lane}) on ${opts.mode}`);
+		const r = await runCase(c, opts);
 		results.push(r);
-		opts.log(`  → ${r.error ? `error: ${r.error}` : r.hit ? `HIT ${r.finding_id}` : "miss"} ($${r.cost_usd.toFixed(2)})`);
+		opts.log(`  → ${r.error ? `error: ${r.error}` : r.hit ? `HIT ${r.finding_id}` : "miss"} ($${r.usage.cost_usd.toFixed(2)}, ${(r.usage.seconds / 60).toFixed(1)} min)`);
 		writeFileSync(join(dir, "results.json"), `${JSON.stringify(results, null, 2)}\n`);
 	}
-	writeFileSync(join(dir, "summary.md"), summarize(results, { profile: opts.profile, models: opts.models, startedAt }));
+	writeFileSync(
+		join(dir, "summary.md"),
+		summarize(results, { profile: opts.profile, models: opts.models, startedAt, mode: opts.mode }),
+	);
 	const labels = [
 		"case,finding,kind,severity,title,file,line,judge_hit,label_real(yes/no),note",
 		...results.flatMap((r) =>

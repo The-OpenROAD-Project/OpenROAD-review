@@ -143,6 +143,14 @@ Each run writes a directory under `~/.or-review/runs/`:
 [Courtside](https://github.com/The-OpenROAD-Project-private/pr-dashboard)'s PR
 pane has an **AI review** button that copies `or-review <number>` for OpenROAD PRs.
 
+## Modes
+
+The stages run on [pi](https://github.com/earendil-works/pi). It was chosen over Google's
+Antigravity CLI on a benchmark (see [docs/harness-decision.md](docs/harness-decision.md)).
+`--mode solo` runs one reviewer in a single session as a baseline for the pipeline.
+`or-review bench-compare` puts benchmark runs side by side: recall, tokens, tool
+calls by tool, time and cost. See [docs/modes.md](docs/modes.md).
+
 ## Benchmark
 
 `bench/openroad/cases.json` holds real OpenROAD bugs. Each case pairs the commit

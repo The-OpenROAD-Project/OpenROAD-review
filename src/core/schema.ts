@@ -157,18 +157,33 @@ export const StageUsage = Type.Object({
 	stage: Type.String(),
 	model: Type.String(),
 	input_tokens: Type.Integer(),
+	/** Output tokens including thinking, the way the API bills them. */
 	output_tokens: Type.Integer(),
+	/** The thinking share of output_tokens, when the engine reports it. */
+	thinking_tokens: Type.Integer(),
 	cache_read_tokens: Type.Integer(),
+	/** Cost at the model's API list price, computed from the token counts the same way for every engine. */
 	cost_usd: Type.Number(),
 	tool_calls: Type.Integer(),
+	/** Tool calls by tool name. */
+	tools: Type.Record(Type.String(), Type.Integer()),
 	seconds: Type.Number(),
 	error: Type.Optional(Type.String()),
 });
 export type StageUsage = Static<typeof StageUsage>;
 
+export const SoloOutput = Type.Object({
+	findings: Type.Array(Type.Omit(Finding, ["id", "lanes", "beat_dismissals"])),
+	hygiene: Type.Array(HygieneItem),
+});
+export type SoloOutput = Static<typeof SoloOutput>;
+
 export const RunResult = Type.Object({
 	schema_version: Type.Literal(1),
 	tool_version: Type.String(),
+	/** The agent harness that ran the stages, and whether it ran the pipeline or one solo reviewer. */
+	engine: Type.Literal("pi"),
+	mode: Type.Union([Type.Literal("pipeline"), Type.Literal("solo")]),
 	profile: Type.String(),
 	profile_fingerprint: Type.String({ description: "Hash of every profile file, so benchmark runs are comparable." }),
 	started_at: Type.String(),
