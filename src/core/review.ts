@@ -14,7 +14,6 @@ import type { TSchema } from "typebox";
 import { RepoView } from "../source/repo-view.ts";
 import type { ResolvedTarget } from "../source/target.ts";
 import { type Engine, type ModelChoice, piEngine, pool, type StageEvent, type StageRun, type StageSpec } from "./agent.ts";
-import { AgyEngine } from "./agy.ts";
 import { ENGINE_PROMPTS_DIR, type Profile, matchesAny, matchesProfileGlobs, notesFor } from "./profile.ts";
 import {
 	type Concern,
@@ -52,8 +51,6 @@ export interface ReviewInput {
 	profile: Profile;
 	models: ModelConfig;
 	concurrency: number;
-	/** The agent harness that runs every stage. Default pi. */
-	engine?: "pi" | "agy";
 	/** The full pipeline, or one reviewer doing the whole review in a single session. Default pipeline. */
 	mode?: "pipeline" | "solo";
 	onEvent?: (e: StageEvent) => void;
@@ -91,8 +88,7 @@ interface Numbered<T> {
 }
 
 export async function review(input: ReviewInput): Promise<ReviewOutput> {
-	const engine: Engine =
-		input.engine === "agy" ? await AgyEngine.create(input.repoPath, input.target.base, input.target.head) : piEngine;
+	const engine: Engine = piEngine;
 	try {
 		return await reviewWith(input, engine, input.mode ?? "pipeline");
 	} finally {
@@ -135,8 +131,7 @@ async function reviewWith(input: ReviewInput, engine: Engine, mode: "pipeline" |
 		"Files:",
 		fileList,
 		"",
-		// agy reads its task from a file and has no pr_diff tool, so it always gets the whole diff.
-		diff.length <= INLINE_DIFF_CHARS || engine.name !== "pi"
+		diff.length <= INLINE_DIFF_CHARS
 			? `## Diff\n\n\`\`\`diff\n${diff}\n\`\`\``
 			: `## Diff\n\nThe diff is ${diff.length} characters, too large to inline. Use \`pr_diff\` with a path to read each file's diff.`,
 	].join("\n");

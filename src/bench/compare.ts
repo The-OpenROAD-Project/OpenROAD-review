@@ -1,8 +1,8 @@
 /**
  * `or-review bench-compare <dir> <dir> …`: puts benchmark runs side by side:
  * recall, findings, tokens, tool calls by tool, time and list-price cost, per
- * run and per case. Runs are typically the same cases on different engines
- * (pi, agy) or modes (pipeline, solo) at the same model.
+ * run and per case. Runs are typically the same cases in different modes
+ * (pipeline, solo) or at different models. Older runs may come from the agy engine.
  */
 import { readFileSync } from "node:fs";
 import { basename, join } from "node:path";
@@ -52,11 +52,11 @@ export function compareRuns(dirs: string[]): string {
 	const sep = `|---|${runs.map(() => "---").join("|")}|`;
 	const per = (x: ReturnType<typeof totals>, v: number, digits = 2) => (v / Math.max(1, x.cases)).toFixed(digits);
 	const lines = [
-		"# Engine comparison",
+		"# Benchmark comparison",
 		"",
 		...runs.map((r) => `- **${r.label}**: \`${r.dir}\``),
 		"",
-		"Cost is at the model's API list price, computed from each engine's token counts the same way, so it compares even when an engine bills through a subscription. Output tokens include thinking.",
+		"Cost is at the model's API list price, computed from token counts the same way for every run. Output tokens include thinking.",
 		"",
 		header,
 		sep,
