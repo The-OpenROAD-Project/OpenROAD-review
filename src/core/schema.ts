@@ -182,7 +182,7 @@ export const RunResult = Type.Object({
 	schema_version: Type.Literal(1),
 	tool_version: Type.String(),
 	/** The agent harness that ran the stages, and whether it ran the pipeline or one solo reviewer. */
-	engine: Type.Union([Type.Literal("pi"), Type.Literal("agy")]),
+	engine: Type.Literal("pi"),
 	mode: Type.Union([Type.Literal("pipeline"), Type.Literal("solo")]),
 	profile: Type.String(),
 	profile_fingerprint: Type.String({ description: "Hash of every profile file, so benchmark runs are comparable." }),

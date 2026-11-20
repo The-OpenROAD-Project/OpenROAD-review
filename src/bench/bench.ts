@@ -5,14 +5,14 @@
  * review took. Findings also go to labels.csv, where a person marks each one
  * real or not to measure precision. (docs/benchmark-format.md)
  *
- * The judge always runs on pi with the judge model, whatever engine reviewed,
- * so runs on different engines are scored the same way.
+ * The judge runs on pi with the judge model, so runs in different modes or at
+ * different models are scored the same way.
  */
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { type Static, Type } from "typebox";
 import { Value } from "typebox/value";
-import { runStage } from "../core/agent.ts";
+import { piEngine, runStage } from "../core/agent.ts";
 import type { Profile } from "../core/profile.ts";
 import { type ModelConfig, fill, modelFor, prompt, review } from "../core/review.ts";
 import type { Finding, RunResult } from "../core/schema.ts";
@@ -38,7 +38,6 @@ const Judgement = Type.Object({
 	reasoning: Type.String(),
 });
 
-export type EngineName = "pi" | "agy";
 export type ModeName = "pipeline" | "solo";
 
 /** What a review consumed, summed over its stages (the judge excluded). */
@@ -60,7 +59,8 @@ export interface CaseResult {
 	id: string;
 	lane: string;
 	confidence: string;
-	engine: EngineName;
+	/** The harness that reviewed; older runs also hold "agy". */
+	engine: string;
 	mode: ModeName;
 	hit: boolean;
 	finding_id?: string;
@@ -128,12 +128,11 @@ export async function runCase(
 		profile: Profile;
 		models: ModelConfig;
 		concurrency: number;
-		engine: EngineName;
 		mode: ModeName;
 		log: (s: string) => void;
 	},
 ): Promise<CaseResult> {
-	const base = { id: c.id, lane: c.lane, confidence: c.confidence, engine: ctx.engine, mode: ctx.mode };
+	const base = { id: c.id, lane: c.lane, confidence: c.confidence, engine: piEngine.name, mode: ctx.mode };
 	try {
 		const spec = c.range
 			? { kind: "range" as const, base: c.range.split("..")[0]!, head: c.range.split("..").at(-1)! }
@@ -145,7 +144,6 @@ export async function runCase(
 			profile: ctx.profile,
 			models: ctx.models,
 			concurrency: ctx.concurrency,
-			engine: ctx.engine,
 			mode: ctx.mode,
 			onEvent: (e) => e.type === "end" && ctx.log(`  ${c.id} ${e.stage}${e.usage.error ? ` FAILED: ${e.usage.error}` : ""}`),
 		});
@@ -199,7 +197,7 @@ export function kTokens(n: number): string {
 
 export function summarize(
 	results: CaseResult[],
-	meta: { profile: Profile; models: ModelConfig; startedAt: string; engine: EngineName; mode: ModeName },
+	meta: { profile: Profile; models: ModelConfig; startedAt: string; mode: ModeName },
 ): string {
 	const scored = results.filter((r) => !r.error);
 	const hits = scored.filter((r) => r.hit).length;
@@ -216,7 +214,7 @@ export function summarize(
 	const tools: Record<string, number> = {};
 	for (const r of results) for (const [t, c] of Object.entries(r.usage.tools)) tools[t] = (tools[t] ?? 0) + c;
 	return [
-		`# Benchmark: ${meta.profile.name}@${meta.profile.fingerprint}, ${meta.engine} ${meta.mode}`,
+		`# Benchmark: ${meta.profile.name}@${meta.profile.fingerprint}, pi ${meta.mode}`,
 		"",
 		`- Started ${meta.startedAt}; model ${meta.models.default.model} (${meta.models.default.thinking})${Object.keys(meta.models.stages ?? {}).length ? ", with per-stage overrides" : ""}`,
 		`- **Recall: ${hits}/${scored.length} (${pct(hits, scored.length)})**${results.length !== scored.length ? `, ${results.length - scored.length} case(s) errored and are not scored` : ""}`,
@@ -251,7 +249,6 @@ export async function runBench(opts: {
 	profile: Profile;
 	models: ModelConfig;
 	concurrency: number;
-	engine: EngineName;
 	mode: ModeName;
 	outRoot: string;
 	/** An interrupted run's directory: finished cases are kept, errored and missing ones run. */
@@ -262,7 +259,7 @@ export async function runBench(opts: {
 	let cases = loadCases(opts.casesPath);
 	if (opts.only?.length) cases = cases.filter((c) => opts.only!.includes(c.id));
 	const stamp = startedAt.replace(/[-:]/g, "").replace(/\..*$/, "");
-	const prefix = `${opts.profile.name}-${opts.profile.fingerprint}-${opts.engine}-${opts.mode}-`;
+	const prefix = `${opts.profile.name}-${opts.profile.fingerprint}-${piEngine.name}-${opts.mode}-`;
 	let dir = join(opts.outRoot, `${prefix}${stamp}`);
 	let results: CaseResult[] = [];
 	if (opts.resumeDir) {
@@ -271,7 +268,7 @@ export async function runBench(opts: {
 		// The directory name carries the profile fingerprint, engine and mode; resuming
 		// with different prompts or another setup would mix incomparable cases.
 		if (!name.startsWith(prefix))
-			throw new Error(`cannot resume ${name}: it is not a ${prefix}* run (prompts, profile, engine or mode differ)`);
+			throw new Error(`cannot resume ${name}: it is not a ${prefix}* run (prompts, profile or mode differ)`);
 		results = (JSON.parse(readFileSync(join(dir, "results.json"), "utf8")) as CaseResult[]).filter((r) => !r.error);
 		const done = new Set(results.map((r) => r.id));
 		opts.log(`Resuming ${name}: ${done.size} case(s) kept, ${cases.filter((c) => !done.has(c.id)).length} to run`);
@@ -280,7 +277,7 @@ export async function runBench(opts: {
 	mkdirSync(dir, { recursive: true });
 	// Cases run one at a time; each review already runs its stages in parallel.
 	for (const [i, c] of cases.entries()) {
-		opts.log(`[${i + 1}/${cases.length}] ${c.id} (${c.lane}) on ${opts.engine} ${opts.mode}`);
+		opts.log(`[${i + 1}/${cases.length}] ${c.id} (${c.lane}) on ${opts.mode}`);
 		const r = await runCase(c, opts);
 		results.push(r);
 		opts.log(`  → ${r.error ? `error: ${r.error}` : r.hit ? `HIT ${r.finding_id}` : "miss"} ($${r.usage.cost_usd.toFixed(2)}, ${(r.usage.seconds / 60).toFixed(1)} min)`);
@@ -288,7 +285,7 @@ export async function runBench(opts: {
 	}
 	writeFileSync(
 		join(dir, "summary.md"),
-		summarize(results, { profile: opts.profile, models: opts.models, startedAt, engine: opts.engine, mode: opts.mode }),
+		summarize(results, { profile: opts.profile, models: opts.models, startedAt, mode: opts.mode }),
 	);
 	const labels = [
 		"case,finding,kind,severity,title,file,line,judge_hit,label_real(yes/no),note",

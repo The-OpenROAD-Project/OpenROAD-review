@@ -1,9 +1,9 @@
 /**
  * Stage runners. A stage is one agent session with a system prompt, a task,
  * and a structured result validated against the stage's schema. The `Engine`
- * interface lets the same pipeline run on pi (the default: one SDK session per
- * stage, our read-only git tools, a `submit` tool) or on another harness such
- * as agy (`agy.ts`).
+ * interface keeps the pipeline independent of the agent harness; `piEngine`
+ * (one SDK session per stage, our read-only git tools, a `submit` tool) is the
+ * one implementation.
  */
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -32,7 +32,7 @@ export interface StageSpec<S extends TSchema> {
 	name: string;
 	system: string;
 	task: string;
-	/** pi tools. Other engines use their own tools on a checkout instead. */
+	/** The tools the stage's agent may call. */
 	tools: ToolDefinition[];
 	output: S;
 	outputDescription: string;
@@ -52,7 +52,7 @@ export type StageEvent =
 	| { type: "end"; stage: string; usage: StageUsage };
 
 export interface Engine {
-	readonly name: "pi" | "agy";
+	readonly name: "pi";
 	/** How the system prompt describes the tools and where the two revisions are. */
 	readonly toolsText: string;
 	/** How the system prompt says to hand back the result. */
@@ -217,7 +217,7 @@ export async function runPiStage<S extends TSchema>(spec: StageSpec<S>, onEvent?
 	return { output: submit.result(), usage, transcript };
 }
 
-/** The benchmark judge always runs on pi, so every engine is judged the same way. */
+/** Runs one stage on pi; the benchmark judge uses it directly. */
 export const runStage = runPiStage;
 
 export const piEngine: Engine = {
