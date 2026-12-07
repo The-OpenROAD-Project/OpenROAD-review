@@ -95,7 +95,7 @@ or-review https://github.com/org/repo/pull/12345    # any GitHub PR
 or-review --commit 4942ac1918                       # one commit
 or-review --range origin/main..my-branch            # local branch range
 or-review 12345 --allow-exec                        # local-only: enable shell + edit in isolated worktree
-or-review 12345 --checkout "$GITHUB_WORKSPACE" --post  # CI: use existing checkout and post PR review
+or-review 12345 --checkout "$GITHUB_WORKSPACE" --post  # CI: use existing checkout and post PR review (see docs/ci.md)
 or-review 12345 --engine agy                        # benchmark against Antigravity CLI
 or-review 12345 --json                              # findings.json on stdout
 ```
