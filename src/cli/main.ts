@@ -35,6 +35,7 @@ Options:
   --profile <name|dir> optional profile overlay (default: none; uses in-repo docs & skills)
   --engine pi|agy      agent harness (default pi; agy kept for benchmarking)
   --model <p/id>       model for review, e.g. google/gemini-4-neon (or OR_REVIEW_MODEL)
+  --thinking <level>   thinking level: off, low, medium, high (default high)
   --allow-exec         local-only: enable shell & file edit tools in isolated checkout (blocked in CI)
   --trust-head-docs    load in-repo docs/skills from head instead of base (local dev only)
   --post               post findings as a GitHub PR COMMENT review with inline comments (PR targets only)
@@ -126,6 +127,7 @@ async function main(argv: string[]): Promise<number> {
 			profile: { type: "string" },
 			engine: { type: "string" },
 			model: { type: "string" },
+			thinking: { type: "string" },
 			cases: { type: "string" },
 			only: { type: "string" },
 			resume: { type: "string" },
@@ -144,6 +146,7 @@ async function main(argv: string[]): Promise<number> {
 		profile: values.profile,
 		engine: values.engine,
 		model: values.model,
+		thinking: values.thinking,
 	});
 	const command = positionals[0];
 

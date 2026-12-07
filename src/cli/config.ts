@@ -39,14 +39,21 @@ export function loadConfig(flags: {
 	profile?: string;
 	engine?: string;
 	model?: string;
+	thinking?: string;
 }): Config {
 	const file: FileConfig = existsSync(CONFIG_PATH) ? JSON.parse(readFileSync(CONFIG_PATH, "utf8")) : {};
 	const envModel = process.env.OR_REVIEW_MODEL;
 	const overrideModel = flags.model ?? envModel;
 	let def = choice(DEFAULT_MODEL, file.models?.default);
 	if (overrideModel) def = { ...def, model: overrideModel };
+	if (flags.thinking) {
+		if (!["off", "low", "medium", "high"].includes(flags.thinking)) {
+			throw new Error(`--thinking must be off, low, medium, or high, got ${flags.thinking}`);
+		}
+		def = { ...def, thinking: flags.thinking as ModelChoice["thinking"] };
+	}
 	const stages: ModelConfig["stages"] = {};
-	if (!overrideModel) {
+	if (!overrideModel && !flags.thinking) {
 		for (const [k, v] of Object.entries(file.models?.stages ?? {})) {
 			if (k === "review" || k === "judge") stages[k] = choice(def, v);
 		}
