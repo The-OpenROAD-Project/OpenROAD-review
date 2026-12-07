@@ -1,46 +1,28 @@
-# Modes and benchmark comparison
+# Engines and benchmark comparison
 
-Every stage runs as a pi SDK session (`src/core/agent.ts`) with the read-only
-tools in `src/core/tools.ts`, which read git objects, so nothing is checked
-out. Results come back through a `submit` tool validated against the stage's
-schema. The `Engine` interface in `agent.ts` keeps the pipeline independent of
-the harness. `docs/harness-decision.md` records why the harness is pi.
+`or-review` runs a single solo reviewer on either engine behind the `Engine`
+interface in `src/core/agent.ts`:
 
-## Modes
-
-| `--mode` | What runs |
-|---|---|
-| `pipeline` (default) | plan → lanes ∥ hygiene → verify → deep checks, one session per stage |
-| `solo` | one session with every lane's brief (core and profile lanes), the hygiene checks and the author's description, reporting verified findings directly |
-
-Solo is the baseline the pipeline has to beat. It has no separate dismissal
-lists, verifier or deep checks. Because it does the goal lane's job, it sees the
-author's description, wrapped as untrusted.
+| `--engine` | Harness | Notes |
+|---|---|---|
+| `pi` (default) | pi SDK (`src/core/agent.ts`) | Supports Gemini, Claude, OpenAI/Codex via API keys; supports `--allow-exec` locally. |
+| `agy` | Antigravity CLI (`src/core/agy.ts`) | Kept for benchmarking (`--engine agy`). Read-only git allow-list (`agy-git.ts`), Gemini API key only. |
 
 ## Comparing benchmark runs
 
 ```sh
-or-review bench --only a,b,c --mode pipeline
-or-review bench --only a,b,c --mode solo
+or-review bench --profile openroad --only a,b,c --engine pi
+or-review bench --profile openroad --only a,b,c --engine agy
 or-review bench-compare ~/.or-review/bench/<run1> ~/.or-review/bench/<run2>
 ```
 
 A run interrupted part-way continues in its own directory with
 `or-review bench --resume <run-dir>`. Finished cases are kept, and errored or
 missing ones run again. The directory name carries the profile fingerprint and
-mode, so a run can't be resumed with different prompts or another mode.
+engine, so a run cannot be resumed with different prompts or another engine.
 
-`bench-compare` writes a table to `~/.or-review/bench/compare-<time>.md`. It
-covers:
-
-- recall
-- findings per case
-- cost per case and per hit
-- wall time
-- input, output, thinking and cache-read tokens
-- tool calls in total and by tool
-- failed stages
-- a per-case breakdown
-
-Cost is the token counts at the model's API list price, computed the same way
-for every run. The judge always runs on pi with the judge model.
+`bench-compare` writes a table to `~/.or-review/bench/compare-<time>.md`
+covering recall, findings per case, cost per case and per hit, wall time,
+token breakdowns, tool calls by tool, failed stages, and a per-case table.
+Cost is computed at list price from token counts the same way for every run.
+The judge always runs on `pi`.

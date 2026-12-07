@@ -17,7 +17,7 @@ import {
 	type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 import type { Static, TSchema } from "typebox";
-import type { StageUsage } from "./schema.ts";
+import type { EngineName, StageUsage } from "./schema.ts";
 import { submitTool } from "./tools.ts";
 
 export type ThinkingLevel = "off" | "low" | "medium" | "high";
@@ -34,6 +34,8 @@ export interface StageSpec<S extends TSchema> {
 	task: string;
 	/** The tools the stage's agent may call. */
 	tools: ToolDefinition[];
+	/** Working directory for the session. */
+	cwd?: string;
 	output: S;
 	outputDescription: string;
 	check?: (value: Static<S>) => string | undefined;
@@ -52,7 +54,7 @@ export type StageEvent =
 	| { type: "end"; stage: string; usage: StageUsage };
 
 export interface Engine {
-	readonly name: "pi";
+	readonly name: EngineName;
 	/** How the system prompt describes the tools and where the two revisions are. */
 	readonly toolsText: string;
 	/** How the system prompt says to hand back the result. */
@@ -154,8 +156,27 @@ function loader(system: string): ResourceLoader {
 
 const NUDGES = 2;
 
-export const PI_TOOLS_TEXT =
-	"You read the repository through tools, at two revisions: `head` (the change applied, the default) and `base` (before it). Tools: `read_file`, `grep`, `find_files`, `list_dir`, `pr_diff`, `git_log`, `git_show`, `git_blame`, and `submit`. You cannot build, run or edit anything. Batch independent tool calls in one turn. Read 150-300 line windows, not 20 lines at a time.";
+export function piToolsText(opts: { allowExec: boolean; hasSkills: boolean }): string {
+	const baseTools = [
+		"`read_file`",
+		"`grep`",
+		"`find_files`",
+		"`list_dir`",
+		"`pr_diff`",
+		"`git_log`",
+		"`git_show`",
+		"`git_blame`",
+		...(opts.hasSkills ? ["`read_skill`"] : []),
+		...(opts.allowExec ? ["`run_command`", "`write_file`", "`edit_file`"] : []),
+		"`submit`",
+	].join(", ");
+	const execGuidance = opts.allowExec
+		? "You also have `run_command`, `write_file`, and `edit_file` inside an isolated checkout of `head`. Use them ONLY when static code reading cannot settle a concrete question (e.g. running a small targeted test or quick reproducer). Many projects have slow builds and test suites — do NOT run full builds or broad test suites unless clearly fast and necessary."
+		: "You cannot build, run, edit, or access the network.";
+	return `You inspect the full checked-out branch at \`head\` (default) and compare against \`base\` (before the change). Tools: ${baseTools}. ${execGuidance} Batch independent tool calls in one turn. Read 150-300 line windows, not 20 lines at a time.`;
+}
+
+export const PI_TOOLS_TEXT = piToolsText({ allowExec: false, hasSkills: false });
 
 export const PI_ANSWER_TEXT =
 	"Your answer is the arguments you pass to the `submit` tool, called once at the end. Prose outside `submit` is ignored.";
@@ -170,7 +191,7 @@ export async function runPiStage<S extends TSchema>(spec: StageSpec<S>, onEvent?
 	onEvent?.({ type: "start", stage: spec.name });
 	try {
 		const { rt, model } = await resolveModel(spec.model.model);
-		const cwd = join(OR_REVIEW_HOME, "work");
+		const cwd = spec.cwd ?? join(OR_REVIEW_HOME, "work");
 		const { session } = await createAgentSession({
 			cwd,
 			agentDir: join(OR_REVIEW_HOME, "pi"),

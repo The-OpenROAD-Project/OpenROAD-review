@@ -1,0 +1,180 @@
+import { describe, expect, test } from "bun:test";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+import { isAllowedGitCommand } from "../src/core/agy-git.ts";
+import type { RunResult } from "../src/core/schema.ts";
+import { assertLocalExecAllowed, isCiEnvironment } from "../src/core/tools.ts";
+import { buildReviewPayload, parseDiffHeadLines } from "../src/source/github-post.ts";
+import { discoverRepoContext, parseGitHubRepo } from "../src/source/repo-context.ts";
+import { RepoView } from "../src/source/repo-view.ts";
+import { Workspace } from "../src/source/workspace.ts";
+import { makeRepo } from "./helpers.ts";
+
+describe("Workspace", () => {
+	test("creates and cleans up a detached worktree, reads head/base, and confines writes", async () => {
+		const repo = await makeRepo();
+		const ws = await Workspace.create({ repoPath: repo.dir, base: repo.base, head: repo.head });
+		const workDir = ws.workDir;
+		try {
+			expect(existsSync(workDir)).toBe(true);
+			const headText = await ws.readFile("openroad/rsz/src/Resizer.cc", "head", 1, 20);
+			expect(headText).toContain("int a = w * h;");
+			const baseText = await ws.readFile("openroad/rsz/src/Resizer.cc", "base", 1, 20);
+			expect(baseText).toContain("return w * h;");
+			expect(baseText).not.toContain("int a = w * h;");
+
+			// Local write/edit/exec inside isolated checkout work, without touching original repo.
+			expect(ws.writeFile("tmp_repro.txt", "hello world\n")).toContain("Wrote tmp_repro.txt");
+			expect(ws.editFile("tmp_repro.txt", "world", "or-review")).toBe("Edited tmp_repro.txt.");
+			const cmdOut = await ws.runCommand("cat tmp_repro.txt");
+			expect(cmdOut).toContain("hello or-review");
+			expect(existsSync(join(repo.dir, "tmp_repro.txt"))).toBe(false);
+
+			// Path traversal is rejected.
+			expect(() => ws.safePath("../escape.txt")).toThrow(/may not contain '\.\.'/);
+			expect(() => ws.writeFile(".git/config", "bad")).toThrow(/refusing to write/);
+		} finally {
+			await ws.dispose();
+		}
+		expect(existsSync(workDir)).toBe(false);
+	});
+
+	test("uses an existing checkout directory without deleting it on dispose", async () => {
+		const repo = await makeRepo();
+		const ws = await Workspace.create({ repoPath: repo.dir, base: repo.base, head: repo.head, checkoutDir: repo.dir });
+		expect(ws.workDir).toBe(repo.dir);
+		await ws.dispose();
+		expect(existsSync(repo.dir)).toBe(true);
+	});
+});
+
+describe("RepoContext", () => {
+	test("discovers docs and skills from base by default, ignoring head edits", async () => {
+		const repo = await makeRepo();
+		const view = new RepoView(repo.dir, repo.base, repo.head);
+		const baseCtx = await discoverRepoContext(view, "base");
+		expect(baseCtx.docs.map((d) => d.path)).toEqual(["AGENTS.md"]);
+		expect(baseCtx.docs[0]!.content).toContain("Trusted base repo instructions");
+		expect(baseCtx.docs[0]!.content).not.toContain("POISONED");
+		expect(baseCtx.skills.map((s) => s.name)).toEqual(["review-pr"]);
+		expect(baseCtx.skills[0]!.body).toContain("Always verify arithmetic bounds.");
+
+		const headCtx = await discoverRepoContext(view, "head");
+		expect(headCtx.docs[0]!.content).toContain("POISONED HEAD INSTRUCTIONS");
+	});
+
+	test("parses GitHub owner/repo slugs from SSH and HTTPS remotes", () => {
+		expect(parseGitHubRepo("git@github.com:The-OpenROAD-Project/OpenROAD.git")).toBe("The-OpenROAD-Project/OpenROAD");
+		expect(parseGitHubRepo("https://github.com/org/repo.git")).toBe("org/repo");
+		expect(parseGitHubRepo("https://github.com/org/repo")).toBe("org/repo");
+		expect(parseGitHubRepo("https://gitlab.com/org/repo.git")).toBeUndefined();
+	});
+});
+
+describe("CI safety guardrail for --allow-exec", () => {
+	test("blocks when CI or GITHUB_ACTIONS is set", () => {
+		expect(isCiEnvironment({ CI: "true" })).toBe(true);
+		expect(isCiEnvironment({ GITHUB_ACTIONS: "true" })).toBe(true);
+		expect(isCiEnvironment({ CI: "false" })).toBe(false);
+		expect(isCiEnvironment({})).toBe(false);
+		expect(() => assertLocalExecAllowed({ CI: "true" })).toThrow(/Refusing --allow-exec in CI/);
+		expect(() => assertLocalExecAllowed({})).not.toThrow();
+	});
+});
+
+describe("GitHub PR review payload (--post)", () => {
+	const sampleDiff = [
+		"diff --git a/src/a.cc b/src/a.cc",
+		"index 111..222 100644",
+		"--- a/src/a.cc",
+		"+++ b/src/a.cc",
+		"@@ -10,4 +10,5 @@ int foo()",
+		"   int x = 1;",
+		"-  return x;",
+		"+  int y = x * 2;",
+		"+  return y;",
+		" }",
+	].join("\n");
+
+	test("parses head-side hunk lines accurately", () => {
+		const map = parseDiffHeadLines(sampleDiff);
+		const lines = map.get("src/a.cc")!;
+		expect([...lines].sort((a, b) => a - b)).toEqual([10, 11, 12, 13]);
+	});
+
+	test("maps in-diff findings to inline COMMENT review and off-diff findings to summary body", () => {
+		const result: RunResult = {
+			schema_version: 2,
+			tool_version: "0.2.0",
+			engine: "pi",
+			tools_mode: "read-only",
+			profile_fingerprint: "abc",
+			discovered_docs: [],
+			discovered_skills: [],
+			started_at: "2026-12-07T00:00:00Z",
+			finished_at: "2026-12-07T00:01:00Z",
+			target: {
+				kind: "pr",
+				repo: "org/repo",
+				pr: 42,
+				base: "111",
+				head: "222",
+				files: ["src/a.cc"],
+				additions: 2,
+				deletions: 1,
+			},
+			findings: [
+				{
+					id: "F1",
+					title: "In-diff bug",
+					severity: "high",
+					kind: "bug",
+					trigger: "x = INT_MAX",
+					consequence: "overflow",
+					proof: "x * 2 overflows",
+					locations: [{ file: "src/a.cc", line: 11, end_line: 12, code_snippet: "int y = x * 2;" }],
+				},
+				{
+					id: "F2",
+					title: "Off-diff caller issue",
+					severity: "medium",
+					kind: "question",
+					trigger: "caller passes -1",
+					consequence: "bad result",
+					proof: "see src/other.cc:50",
+					locations: [{ file: "src/other.cc", line: 50, code_snippet: "foo(-1);" }],
+				},
+			],
+			hygiene: [{ check: "tests", status: "flag", note: "No unit test added." }],
+			usage: [],
+			totals: { input_tokens: 100, output_tokens: 50, cost_usd: 0.01, seconds: 5 },
+		};
+
+		const payload = buildReviewPayload(result, sampleDiff);
+		expect(payload.event).toBe("COMMENT");
+		expect(payload.commit_id).toBe("222");
+		expect(payload.comments).toHaveLength(1);
+		expect(payload.comments[0]).toMatchObject({
+			path: "src/a.cc",
+			start_line: 11,
+			start_side: "RIGHT",
+			line: 12,
+			side: "RIGHT",
+		});
+		expect(payload.body).toContain("Findings outside the diff");
+		expect(payload.body).toContain("F2.");
+		expect(payload.body).toContain("Hygiene flags");
+	});
+});
+
+describe("agy read-only git filter", () => {
+	test("allows safe read-only git commands and rejects write/shell/broad flags", () => {
+		expect(isAllowedGitCommand("git log -n 10 --oneline")).toBe(true);
+		expect(isAllowedGitCommand("git show HEAD:src/a.cc")).toBe(true);
+		expect(isAllowedGitCommand("git grep -n foo -- src/")).toBe(true);
+		expect(isAllowedGitCommand("git log --all")).toBe(false);
+		expect(isAllowedGitCommand("git diff --output=/tmp/x")).toBe(false);
+		expect(isAllowedGitCommand("git log; rm -rf /")).toBe(false);
+		expect(isAllowedGitCommand("rm -rf /")).toBe(false);
+	});
+});

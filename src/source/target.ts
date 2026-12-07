@@ -34,9 +34,9 @@ async function fetchFrom(repoPath: string, url: string, refspecs: string[]): Pro
 	await git(repoPath, ["fetch", "--no-tags", "--quiet", url, ...refspecs]);
 }
 
-async function ensureCommit(repoPath: string, remoteUrl: string, rev: string): Promise<void> {
+async function ensureCommit(repoPath: string, remoteUrl: string | undefined, rev: string): Promise<void> {
 	if (await hasCommit(repoPath, rev)) return;
-	if (!/^[0-9a-f]{7,40}$/i.test(rev)) throw new Error(`Unknown revision ${rev} in ${repoPath}`);
+	if (!remoteUrl || !/^[0-9a-f]{7,40}$/i.test(rev)) throw new Error(`Unknown revision ${rev} in ${repoPath}`);
 	await fetchFrom(repoPath, remoteUrl, [rev]);
 }
 
@@ -84,13 +84,19 @@ async function ghPrView(repo: string, pr: number): Promise<GhPr> {
 
 export async function resolveTarget(
 	spec: TargetSpec,
-	ctx: { repoPath: string; repo: string; remoteUrl: string },
+	ctx: { repoPath: string; repo: string; remoteUrl?: string; strictRepo?: boolean },
 ): Promise<ResolvedTarget> {
-	const { repoPath, remoteUrl } = ctx;
+	const { repoPath } = ctx;
 	if (spec.kind === "pr") {
 		const repo = spec.repo ?? ctx.repo;
-		if (repo.toLowerCase() !== ctx.repo.toLowerCase())
+		if (ctx.strictRepo && repo.toLowerCase() !== ctx.repo.toLowerCase())
 			throw new Error(`PR is in ${repo}, but the profile reviews ${ctx.repo}.`);
+		if (!repo.includes("/"))
+			throw new Error(`Cannot determine GitHub owner/repo for PR #${spec.pr}; pass a full PR URL, configure a GitHub remote, or pass --profile.`);
+		const remoteUrl =
+			spec.repo && spec.repo.toLowerCase() !== ctx.repo.toLowerCase()
+				? `https://github.com/${repo}.git`
+				: (ctx.remoteUrl ?? `https://github.com/${repo}.git`);
 		const info = await ghPrView(repo, spec.pr);
 		const headRef = `refs/or-review/pr/${spec.pr}`;
 		const baseRef = `refs/or-review/base/${info.baseRefName}`;
@@ -118,8 +124,8 @@ export async function resolveTarget(
 	}
 
 	const [baseRev, headRev] = spec.kind === "commit" ? [`${spec.rev}^`, spec.rev] : [spec.base, spec.head];
-	await ensureCommit(repoPath, remoteUrl, spec.kind === "commit" ? spec.rev : spec.head);
-	if (spec.kind === "range") await ensureCommit(repoPath, remoteUrl, spec.base);
+	await ensureCommit(repoPath, ctx.remoteUrl, spec.kind === "commit" ? spec.rev : spec.head);
+	if (spec.kind === "range") await ensureCommit(repoPath, ctx.remoteUrl, spec.base);
 	const head = await revParse(repoPath, headRev);
 	const base = await revParse(repoPath, baseRev);
 	const stats = await diffStats(repoPath, base, head);
