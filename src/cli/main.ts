@@ -6,20 +6,23 @@ import { parseArgs } from "node:util";
 import { runBench } from "../bench/bench.ts";
 import { compareRuns } from "../bench/compare.ts";
 import { OR_REVIEW_HOME, resolveModel } from "../core/agent.ts";
-import { loadProfile } from "../core/profile.ts";
+import { loadProfile, type Profile } from "../core/profile.ts";
 import { review, TOOL_VERSION } from "../core/review.ts";
+import { assertLocalExecAllowed } from "../core/tools.ts";
 import { gitRaw } from "../source/git.ts";
+import { buildReviewPayload, postPullRequestReview } from "../source/github-post.ts";
+import { detectRepoFromGit } from "../source/repo-context.ts";
 import { parsePrArg, parseRange, resolveTarget, type TargetSpec } from "../source/target.ts";
 import { CONFIG_PATH, loadConfig, profileDir, REPO_ROOT } from "./config.ts";
 import { renderSummary } from "./render.ts";
 import { runDirFor, writeRun } from "./runs.ts";
 
-const HELP = `or-review ${TOOL_VERSION}: multi-agent AI review of an OpenROAD change. Writes a draft; never posts.
+const HELP = `or-review ${TOOL_VERSION}: generalized solo-agent AI code reviewer. Writes a draft by default; posts to GitHub only with --post.
 
 Usage:
-  or-review <pr-number | pr-url>       review a pull request of the profile's repo
+  or-review <pr-number | pr-url>       review a pull request
   or-review --commit <sha>             review one commit
-  or-review --range <base>..<head>     review a range (e.g. your branch before opening a PR)
+  or-review --range <base>..<head>     review a range (e.g. origin/main..my-branch)
   or-review bench [--only id,id]       run the benchmark and report recall
                   [--resume <run-dir>] continue an interrupted run in its directory
   or-review bench-compare <dir>...     compare benchmark runs: recall, tokens, tools, time, cost
@@ -27,12 +30,15 @@ Usage:
   or-review config                     print the resolved configuration
 
 Options:
-  --repo-path <dir>    local clone of the repo (or OR_REVIEW_REPO_PATH, or repo_path in config)
-  --profile <name|dir> review profile (default openroad)
-  --model <p/id>       one model for every stage, e.g. google/gemini-4-neon (or OR_REVIEW_MODEL)
-  --concurrency <n>    agent sessions in flight (default 4)
-  --mode pipeline|solo the full pipeline, or one reviewer in one session (default pipeline)
-  --cases <file>       benchmark cases (default bench/<profile>/cases.json)
+  --repo-path <dir>    local git clone (default: current git repo, OR_REVIEW_REPO_PATH, or config)
+  --checkout <dir>     existing branch checkout to inspect directly (e.g. in CI)
+  --profile <name|dir> optional profile overlay (default: none; uses in-repo docs & skills)
+  --engine pi|agy      agent harness (default pi; agy kept for benchmarking)
+  --model <p/id>       model for review, e.g. google/gemini-4-neon (or OR_REVIEW_MODEL)
+  --allow-exec         local-only: enable shell & file edit tools in isolated checkout (blocked in CI)
+  --trust-head-docs    load in-repo docs/skills from head instead of base (local dev only)
+  --post               post findings as a GitHub PR COMMENT review with inline comments (PR targets only)
+  --cases <file>       benchmark cases (default bench/<profile|openroad>/cases.json)
   --json               print findings.json to stdout instead of the summary
 
 Config: ${CONFIG_PATH}
@@ -47,6 +53,12 @@ function die(msg: string): never {
 	process.exit(1);
 }
 
+async function resolveRepoPath(configured: string | undefined): Promise<string | undefined> {
+	if (configured) return configured;
+	const top = await gitRaw(process.cwd(), ["rev-parse", "--show-toplevel"]);
+	return top.code === 0 ? top.stdout.trim() : undefined;
+}
+
 async function doctor(cfg: ReturnType<typeof loadConfig>): Promise<number> {
 	let bad = 0;
 	const check = (ok: boolean, label: string, fix?: string) => {
@@ -55,26 +67,45 @@ async function doctor(cfg: ReturnType<typeof loadConfig>): Promise<number> {
 	};
 	check((await gitRaw(".", ["--version"])).code === 0, "git on PATH", "install git");
 	const gh = Bun.spawnSync(["gh", "auth", "status"], { stdout: "ignore", stderr: "ignore" });
-	check(gh.exitCode === 0, "gh installed and signed in (needed for PR numbers)", "install gh and run `gh auth login`");
-	let profile;
-	try {
-		profile = loadProfile(profileDir(cfg.profile));
-		check(true, `profile ${profile.name}@${profile.fingerprint}: ${profile.lanes.length} lanes, ${profile.maintainers.length} module notes, ${profile.hygieneChecks.length} hygiene checks`);
-	} catch (e) {
-		check(false, `profile ${cfg.profile}`, (e as Error).message);
+	check(gh.exitCode === 0, "gh installed and signed in (needed for PR numbers / --post)", "install gh and run `gh auth login`");
+	if (cfg.engine === "agy") {
+		const agy = Bun.spawnSync(["agy", "--version"], { stdout: "ignore", stderr: "ignore" });
+		check(agy.exitCode === 0, "agy CLI on PATH", "install agy or use --engine pi");
 	}
-	const repoOk = !!cfg.repoPath && existsSync(join(cfg.repoPath, ".git"));
-	check(repoOk, `repo clone: ${cfg.repoPath ?? "(not set)"}`, `set repo_path in ${CONFIG_PATH} or OR_REVIEW_REPO_PATH`);
-	if (repoOk && profile) {
-		const remote = await gitRaw(cfg.repoPath!, ["ls-remote", "--exit-code", profile.remoteUrl, `refs/heads/${profile.defaultBranch}`]);
-		check(remote.code === 0, `upstream reachable: ${profile.remoteUrl}`, remote.stderr.trim());
+	let profile: Profile | undefined;
+	if (cfg.profile) {
+		try {
+			profile = loadProfile(profileDir(cfg.profile));
+			check(
+				true,
+				`profile ${profile.name}@${profile.fingerprint}: ${profile.lanes.length} focuses, ${profile.maintainers.length} module notes, ${profile.hygieneChecks.length} hygiene checks`,
+			);
+		} catch (e) {
+			check(false, `profile ${cfg.profile}`, (e as Error).message);
+		}
+	} else {
+		check(true, "profile: none (zero-config in-repo docs & skills mode)");
+	}
+	const repoPath = await resolveRepoPath(cfg.repoPath);
+	const repoOk = !!repoPath && existsSync(join(repoPath, ".git"));
+	check(repoOk, `repo clone: ${repoPath ?? "(not set)"}`, `run inside a git repo, pass --repo-path, or set repo_path in ${CONFIG_PATH}`);
+	if (repoOk) {
+		const detected = profile ? { repo: profile.repo, remoteUrl: profile.remoteUrl } : await detectRepoFromGit(repoPath!);
+		if (detected.remoteUrl) {
+			const remote = await gitRaw(repoPath!, ["ls-remote", "--exit-code", detected.remoteUrl, "HEAD"]);
+			check(remote.code === 0, `remote reachable: ${detected.remoteUrl}`, remote.stderr.trim());
+		}
 	}
 	const models = [cfg.models.default, ...Object.values(cfg.models.stages ?? {})];
 	for (const m of new Set(models.map((x) => x.model))) {
 		try {
 			const { rt, model } = await resolveModel(m);
 			const available = (await rt.getAvailable(model.provider)).some((x) => x.id === model.id);
-			check(available, `model ${m}`, `no API key for ${model.provider}: set ${model.provider === "google" ? "GEMINI_API_KEY" : `the ${model.provider} API key`}`);
+			check(
+				available,
+				`model ${m}`,
+				`no API key for ${model.provider}: set ${model.provider === "google" ? "GEMINI_API_KEY" : `the ${model.provider} API key`}`,
+			);
 		} catch (e) {
 			check(false, `model ${m}`, (e as Error).message);
 		}
@@ -91,13 +122,16 @@ async function main(argv: string[]): Promise<number> {
 			commit: { type: "string" },
 			range: { type: "string" },
 			"repo-path": { type: "string" },
+			checkout: { type: "string" },
 			profile: { type: "string" },
+			engine: { type: "string" },
 			model: { type: "string" },
-			concurrency: { type: "string" },
 			cases: { type: "string" },
 			only: { type: "string" },
 			resume: { type: "string" },
-			mode: { type: "string" },
+			"allow-exec": { type: "boolean" },
+			"trust-head-docs": { type: "boolean" },
+			post: { type: "boolean" },
 			json: { type: "boolean" },
 			help: { type: "boolean", short: "h" },
 			version: { type: "boolean" },
@@ -106,10 +140,10 @@ async function main(argv: string[]): Promise<number> {
 	if (values.help) return log(HELP), 0;
 	if (values.version) return log(TOOL_VERSION), 0;
 	const cfg = loadConfig({
-		repoPath: values["repo-path"],
+		repoPath: values["repo-path"] ?? values.checkout,
 		profile: values.profile,
+		engine: values.engine,
 		model: values.model,
-		concurrency: values.concurrency ? Number(values.concurrency) : undefined,
 	});
 	const command = positionals[0];
 
@@ -126,26 +160,31 @@ async function main(argv: string[]): Promise<number> {
 		log(`Written to ${out}`);
 		return 0;
 	}
-	const mode = values.mode ?? "pipeline";
-	if (mode !== "pipeline" && mode !== "solo") die(`--mode must be pipeline or solo, got ${mode}`);
 	if (command === "config") {
 		console.log(JSON.stringify({ config_file: CONFIG_PATH, home: OR_REVIEW_HOME, ...cfg }, null, 2));
 		return 0;
 	}
-	if (!cfg.repoPath) die(`no repo clone configured; pass --repo-path or set repo_path in ${CONFIG_PATH}`);
-	const profile = loadProfile(profileDir(cfg.profile));
+
+	const allowExec = Boolean(values["allow-exec"]);
+	if (allowExec) {
+		assertLocalExecAllowed();
+		if (cfg.engine !== "pi") die("--allow-exec is only supported with --engine pi.");
+	}
+
+	const repoPath = await resolveRepoPath(cfg.repoPath);
+	if (!repoPath) die(`no git repo found; run inside a clone, pass --repo-path, or set repo_path in ${CONFIG_PATH}`);
+	const profile = cfg.profile ? loadProfile(profileDir(cfg.profile)) : undefined;
 
 	if (command === "bench") {
-		const casesPath = values.cases ?? join(REPO_ROOT, "bench", profile.name, "cases.json");
+		const casesPath = values.cases ?? join(REPO_ROOT, "bench", profile?.name ?? "openroad", "cases.json");
 		const { dir, results } = await runBench({
 			casesPath,
 			resumeDir: values.resume,
 			only: values.only?.split(","),
-			repoPath: cfg.repoPath,
+			repoPath,
 			profile,
 			models: cfg.models,
-			concurrency: cfg.concurrency,
-			mode,
+			engine: cfg.engine,
 			outRoot: join(OR_REVIEW_HOME, "bench"),
 			log,
 		});
@@ -166,24 +205,47 @@ async function main(argv: string[]): Promise<number> {
 		spec = { kind: "pr", ...pr };
 	} else return log(HELP), 1;
 
+	if (values.post && spec.kind !== "pr") {
+		die("--post is only supported when reviewing a pull request (<pr-number | pr-url>).");
+	}
+
 	log(`Resolving ${spec.kind}…`);
-	const target = await resolveTarget(spec, { repoPath: cfg.repoPath, repo: profile.repo, remoteUrl: profile.remoteUrl });
-	log(`Reviewing ${target.base.slice(0, 12)}..${target.head.slice(0, 12)}: ${target.files.length} files, +${target.additions} −${target.deletions}; model ${cfg.models.default.model}, ${mode}`);
+	const detected = profile ? { repo: profile.repo, remoteUrl: profile.remoteUrl } : await detectRepoFromGit(repoPath);
+	const target = await resolveTarget(spec, {
+		repoPath,
+		repo: detected.repo,
+		remoteUrl: detected.remoteUrl,
+		strictRepo: Boolean(profile),
+	});
+	log(
+		`Reviewing ${target.base.slice(0, 12)}..${target.head.slice(0, 12)}: ${target.files.length} files, +${target.additions} −${target.deletions}; model ${cfg.models.default.model}, ${cfg.engine}${allowExec ? ", local-exec" : ""}`,
+	);
 	const output = await review({
 		target,
-		repoPath: cfg.repoPath,
+		repoPath,
 		profile,
 		models: cfg.models,
-		concurrency: cfg.concurrency,
-		mode,
+		engine: cfg.engine,
+		checkoutDir: values.checkout,
+		allowExec,
+		trustHeadDocs: Boolean(values["trust-head-docs"]),
 		onEvent: (e) => {
 			if (e.type === "start") log(`  … ${e.stage}`);
 			if (e.type === "end")
-				log(`  ${e.usage.error ? "✗" : "✓"} ${e.stage} (${e.usage.seconds}s, ${e.usage.tool_calls} tool calls, $${e.usage.cost_usd.toFixed(2)})${e.usage.error ? `: ${e.usage.error}` : ""}`);
+				log(
+					`  ${e.usage.error ? "✗" : "✓"} ${e.stage} (${e.usage.seconds}s, ${e.usage.tool_calls} tool calls, $${e.usage.cost_usd.toFixed(2)})${e.usage.error ? `: ${e.usage.error}` : ""}`,
+				);
 		},
 	});
 	const dir = runDirFor(cfg.runsDir, output.result.target, output.result.started_at);
 	writeRun(dir, output);
+
+	if (values.post && target.pr !== undefined) {
+		const payload = buildReviewPayload(output.result, output.diff);
+		const posted = await postPullRequestReview(target.repo, target.pr, payload);
+		log(`Posted PR review (${posted.inlineCount} inline comment(s))${posted.url ? `: ${posted.url}` : ""}`);
+	}
+
 	if (values.json) console.log(JSON.stringify(output.result, null, 2));
 	else log(renderSummary(output.result, join(dir, "review.md")));
 	return 0;

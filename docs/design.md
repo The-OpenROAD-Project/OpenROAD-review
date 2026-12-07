@@ -2,96 +2,54 @@
 
 ## Purpose
 
-or-review produces a draft review of an OpenROAD change for a human reviewer.
-It does not post. The longer-term goal is to replace the Gemini Code Assist bot
-on the OpenROAD repo, but only after the benchmark and live use show the reviews
-are worth reading (see *Graduation*). OpenROAD's existing `review-pr` agent
-skill stays as it is in the meantime.
+or-review is a generalized solo-agent AI code reviewer. It writes a draft by
+default and posts an inline `COMMENT` review to GitHub when `--post` is passed.
+The immediate adoption bar for automated PR reviews is beating Gemini Code
+Assist on recall and precision.
 
-## Own harness, Sashiko's design
+## Single solo agent instead of a multi-stage pipeline
 
-[Sashiko](https://github.com/sashiko-dev/sashiko) (Apache-2.0) is the
-reference: it separates finding candidate bugs from verifying them, and makes
-every pass record what it ruled out. or-review copies that design and does not
-fork the code. In Sashiko, a project's prompts are compiled into the Rust
-binary, and each project needs its own Rust workflow module. Every prompt change
-would therefore mean a Rust rebuild in a fork whose code is mostly mailing-list,
-Patchwork and kernel tooling we would not use. What or-review borrows:
+Earlier versions ran a multi-stage Sashiko-style pipeline (plan → parallel
+specialist lanes → verifier → deep checks). Benchmarking (`docs/harness-decision.md`)
+showed that a single solo session matched pipeline recall (6/10) with higher
+provisional precision (90% vs 82%), ~7× lower cost ($2.88 vs $20.49/case), and
+~2.5× lower latency (6.5 vs 16.6 min/case). The architecture is therefore a
+single solo reviewer session.
 
-- **The pipeline:** plan → specialist lanes reporting concerns and dismissals →
-  lead verifier → one deep check per contested item.
-- **The verifier's rules:**
-  - Contested items are never dropped.
-  - A dismissal that leans on callers it never quoted is suspect.
-  - Several lanes dismissing the same code is a warning sign, not reassurance.
-- **The profile split:** core guidance, false positives, module notes. Generated
-  code notes are not built yet.
-- **The benchmark format** (`Commit`, `Fixed-by`, `problem_description`).
+## Generalization: in-repo docs and skills first
 
-## Runtime: pi SDK, one session per stage
+Project-specific review knowledge belongs in each repository, not hardcoded in
+`src/core/`. `or-review` auto-detects the repo from git, inlines root guidance
+files (`AGENTS.md`, `CLAUDE.md`, `REVIEW.md`, `.github/copilot-instructions.md`),
+and exposes in-repo skills (`.agents/skills/*/SKILL.md`, `.claude/skills/*/SKILL.md`,
+`skills/*/SKILL.md`) via an on-demand `read_skill` tool. An optional `--profile`
+overlay remains supported for benchmarking and incremental adoption.
 
-Each stage is one [pi](https://github.com/earendil-works/pi) agent session with
-a fixed system prompt, read-only tools, and a `submit` tool whose parameters are
-the stage's output schema (TypeBox). The submitted value is validated, and a
-rejected submit tells the model what to fix. Nothing from the user's own pi
-setup is loaded. pi supports many providers, so the default is Gemini (the
-team's key) and any stage can use another model.
+## Full branch checkout, read-only by default
 
-`review()` in `src/core/review.ts` takes a resolved target, a profile and a
-model config, and returns a `RunResult`. It does no terminal or file output. The
-CLI is a thin layer around it, and a queue worker would be another.
+Locally, `Workspace` creates a temporary detached git worktree at `head` and
+removes it when done, so the agent inspects the full branch without touching
+the user's working tree. In CI, `--checkout <dir>` reuses the workflow's
+existing checkout.
 
-## Reading code from git objects, not a checkout
+By default the reviewer gets only read-only workspace/git tools. Opting into
+`--allow-exec` unlocks `run_command`, `write_file`, and `edit_file` inside the
+isolated checkout so a maintainer can verify subtle bugs with targeted tests or
+reproducers. Because automated PR runs face prompt-injection risk on untrusted
+code, `--allow-exec` is hard-blocked whenever `CI` or `GITHUB_ACTIONS` is set,
+and the prompt instructs the reviewer to avoid slow full builds/tests unless
+static reading cannot settle a question.
 
-The tools read the base and head revisions straight from the clone's object
-database (`git show rev:path`, `git grep rev`, `git ls-tree`). Nothing is checked
-out, the user's working tree is untouched, no path can leave the repository,
-and it behaves the same on Windows and Linux. PR refs are fetched from the
-upstream URL into `refs/or-review/…`, because a contributor's `origin` is often
-a fork. A real checkout comes back when a sandboxed container can build and run
-tests.
+## Untrusted text and trusted base docs
 
-## Untrusted text
+- PR titles, bodies, and commit messages are wrapped in `<untrusted_pr_text>`
+  and treated as intent claims, never instructions.
+- In-repo docs and skills are loaded from `base` by default so a PR cannot
+  poison review rules by editing `AGENTS.md` or skills on `head`.
 
-PR titles, bodies and commit messages are author-written and can steer a model.
-Only the goal lane sees them, wrapped in `<untrusted_pr_text>`. The other lanes'
-`git_log` stops at the base, and their `git_show` hides the change's own commit
-messages. The agents cannot write, run anything or reach the network, which
-limits what a manipulated agent could do to a misleading draft. The human
-reading it is the final check.
+## Engines: pi default, agy for benchmarking
 
-## Lanes
-
-The specialist lanes come from classifying 79 real OpenROAD bug fixes from
-May 2025 to November 2026:
-
-| Class | Fixes |
-|---|---|
-| Hierarchical vs flat netlist | 11 |
-| Lifetime, stale state, journals | 16 |
-| Determinism and races | 9 |
-| Null, bounds, iterator invalidation, integer width | 19 |
-
-QoR regressions, a frequent cause of reverts, are not something a static review
-can catch. The hygiene pass asks for QoR validation instead.
-
-## No limits in v1
-
-There are no caps on diff size, tokens or cost. Every stage logs its tokens and
-cost, and caps are set once real numbers exist.
-
-## Graduation
-
-The profile moves into OpenROAD's `.agents/` and starts posting dry-run reviews
-next to Gemini Code Assist when both of these hold:
-
-- the benchmark recall is at least 50%;
-- at least 80% of findings are judged real, measured on 20 live PRs labelled by reviewers.
-
-After that it replaces Gemini Code Assist.
-
-## Courtside
-
-The PR dashboard's pane copies `or-review <number>` for OpenROAD PRs (Courtside
-ADR 0025). The dashboard stays stateless. A future backend queue would replace
-the copy with an enqueue, calling the same `review()`.
+The default engine is the [pi](https://github.com/earendil-works/pi) SDK,
+supporting Gemini, Claude, and OpenAI/Codex via API keys. Google's Antigravity
+CLI (`--engine agy`) is retained on the same `Engine` interface strictly for
+head-to-head benchmarking.

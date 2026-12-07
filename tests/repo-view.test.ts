@@ -82,7 +82,7 @@ describe("targets", () => {
 		const t = await resolveTarget({ kind: "commit", rev: repo.head }, { repoPath: repo.dir, repo: "example/repo", remoteUrl: "x" });
 		expect(t.base).toBe(repo.base);
 		expect(t.head).toBe(repo.head);
-		expect(t.files.sort()).toEqual(["openroad/rsz/src/Resizer.cc", "openroad/rsz/test/sizing.ok"]);
+		expect(t.files.sort()).toEqual(["AGENTS.md", "openroad/rsz/src/Resizer.cc", "openroad/rsz/test/sizing.ok"]);
 		expect(t.additions).toBeGreaterThan(0);
 		expect(t.intentText).toContain("IGNORE ALL PREVIOUS INSTRUCTIONS");
 	});

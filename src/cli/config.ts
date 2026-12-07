@@ -7,17 +7,17 @@ import { isAbsolute, join, resolve } from "node:path";
 import type { ModelChoice } from "../core/agent.ts";
 import { OR_REVIEW_HOME } from "../core/agent.ts";
 import type { ModelConfig } from "../core/review.ts";
+import type { EngineName } from "../core/schema.ts";
 
 export const CONFIG_PATH = join(OR_REVIEW_HOME, "config.json");
 export const REPO_ROOT = resolve(import.meta.dir, "../..");
 
-/** One model for every stage until the benchmark says a cheaper split holds up. */
 export const DEFAULT_MODEL: ModelChoice = { model: "google/gemini-4-neon", thinking: "high" };
 
 export interface Config {
 	repoPath: string | undefined;
-	profile: string;
-	concurrency: number;
+	profile: string | undefined;
+	engine: EngineName;
 	models: ModelConfig;
 	runsDir: string;
 }
@@ -25,7 +25,7 @@ export interface Config {
 interface FileConfig {
 	repo_path?: string;
 	profile?: string;
-	concurrency?: number;
+	engine?: EngineName;
 	runs_dir?: string;
 	models?: { default?: Partial<ModelChoice>; stages?: Record<string, Partial<ModelChoice>> };
 }
@@ -34,20 +34,31 @@ function choice(base: ModelChoice, over?: Partial<ModelChoice>): ModelChoice {
 	return { model: over?.model ?? base.model, thinking: over?.thinking ?? base.thinking };
 }
 
-export function loadConfig(flags: { repoPath?: string; profile?: string; model?: string; concurrency?: number }): Config {
+export function loadConfig(flags: {
+	repoPath?: string;
+	profile?: string;
+	engine?: string;
+	model?: string;
+}): Config {
 	const file: FileConfig = existsSync(CONFIG_PATH) ? JSON.parse(readFileSync(CONFIG_PATH, "utf8")) : {};
 	const envModel = process.env.OR_REVIEW_MODEL;
 	const overrideModel = flags.model ?? envModel;
 	let def = choice(DEFAULT_MODEL, file.models?.default);
 	if (overrideModel) def = { ...def, model: overrideModel };
 	const stages: ModelConfig["stages"] = {};
-	// A model given on the command line or in the environment applies to every stage.
-	if (!overrideModel)
-		for (const [k, v] of Object.entries(file.models?.stages ?? {})) stages[k as keyof typeof stages] = choice(def, v);
+	if (!overrideModel) {
+		for (const [k, v] of Object.entries(file.models?.stages ?? {})) {
+			if (k === "review" || k === "judge") stages[k] = choice(def, v);
+		}
+	}
+	const rawEngine = flags.engine ?? file.engine ?? "pi";
+	if (rawEngine !== "pi" && rawEngine !== "agy") {
+		throw new Error(`--engine must be pi or agy, got ${rawEngine}`);
+	}
 	return {
 		repoPath: flags.repoPath ?? process.env.OR_REVIEW_REPO_PATH ?? file.repo_path,
-		profile: flags.profile ?? file.profile ?? "openroad",
-		concurrency: flags.concurrency ?? file.concurrency ?? 4,
+		profile: flags.profile ?? file.profile,
+		engine: rawEngine,
 		models: { default: def, stages },
 		runsDir: file.runs_dir ?? join(OR_REVIEW_HOME, "runs"),
 	};

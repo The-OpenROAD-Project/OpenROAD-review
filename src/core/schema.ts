@@ -1,14 +1,13 @@
 /**
- * The data contracts of a review run. Each stage reports through a `submit`
- * tool whose parameters are one of these schemas, so the model's output is
- * validated before the pipeline reads it. `RunResult` is what `review()`
- * returns and what `findings.json` holds.
+ * The data contracts of a review run. The solo reviewer reports through a
+ * `submit` tool whose parameters are `SoloOutput`, validated before returning.
+ * `RunResult` is what `review()` returns and what `findings.json` holds.
  */
 import { type Static, Type } from "typebox";
 
 /** A place in the code, at the head revision unless `side` says base. */
 export const Location = Type.Object({
-	file: Type.String({ description: "Repo-relative path, e.g. openroad/rsz/src/Resizer.cc" }),
+	file: Type.String({ description: "Repo-relative path, e.g. src/resizer.cc" }),
 	line: Type.Integer({ minimum: 1, description: "1-based line number" }),
 	end_line: Type.Optional(Type.Integer({ minimum: 1 })),
 	side: Type.Optional(
@@ -30,46 +29,7 @@ export const Severity = Type.Union([
 ]);
 export type Severity = Static<typeof Severity>;
 
-/** A suspected bug raised by an analysis lane. */
-export const Concern = Type.Object({
-	title: Type.String({ description: "One line: what goes wrong." }),
-	severity: Severity,
-	trigger: Type.String({
-		description: "The concrete input, state or call path that makes it go wrong.",
-	}),
-	consequence: Type.String({ description: "What the user sees: crash, wrong result, nondeterminism…" }),
-	reasoning: Type.String({ description: "Why the code does this, step by step." }),
-	locations: Type.Array(Location, { minItems: 1 }),
-});
-export type Concern = Static<typeof Concern>;
-
-/** A candidate bug a lane looked at and ruled out, with the code that rules it out. */
-export const Dismissal = Type.Object({
-	title: Type.String(),
-	why_suspicious: Type.String({ description: "What made it look like a bug." }),
-	why_dismissed: Type.String({ description: "The argument that it is not a bug." }),
-	proof_is_local: Type.Boolean({
-		description:
-			"True only if the cited code alone (same function or a guard you quoted) proves it. False if the argument relies on callers, callees or invariants you did not quote.",
-	}),
-	locations: Type.Array(Location, { minItems: 1 }),
-});
-export type Dismissal = Static<typeof Dismissal>;
-
-export const LaneOutput = Type.Object({
-	concerns: Type.Array(Concern),
-	dismissed: Type.Array(Dismissal),
-	notes: Type.Optional(Type.String({ description: "Anything the verifier should know; no findings here." })),
-});
-export type LaneOutput = Static<typeof LaneOutput>;
-
-export const PlanOutput = Type.Object({
-	lanes: Type.Array(Type.String(), { description: "Ids of the specialist lanes that apply to this diff." }),
-	focus: Type.String({ description: "Two or three sentences: what the change does and where the risk is." }),
-});
-export type PlanOutput = Static<typeof PlanOutput>;
-
-/** A concern that survived verification, as reported to the reviewer. */
+/** A verified bug or open question reported to the reviewer. */
 export const Finding = Type.Object({
 	id: Type.String(),
 	title: Type.String(),
@@ -81,50 +41,8 @@ export const Finding = Type.Object({
 	consequence: Type.String(),
 	proof: Type.String({ description: "The verified argument, citing locations." }),
 	locations: Type.Array(Location, { minItems: 1 }),
-	lanes: Type.Array(Type.String(), { description: "Lanes that raised it." }),
-	beat_dismissals: Type.Array(Type.String(), {
-		description: "Dismissals of this same issue that verification overruled, with why.",
-	}),
 });
 export type Finding = Static<typeof Finding>;
-
-/** The lead verifier's triage of every concern and dismissal. Items are referenced by id (C1, D1…). */
-export const VerifyOutput = Type.Object({
-	findings: Type.Array(
-		Type.Object({
-			from: Type.Array(Type.String(), { description: "Concern/dismissal ids merged into this finding." }),
-			finding: Type.Omit(Finding, ["id", "lanes", "beat_dismissals"]),
-			overruled_dismissals: Type.Array(Type.String()),
-		}),
-	),
-	dropped: Type.Array(
-		Type.Object({
-			from: Type.Array(Type.String()),
-			reason: Type.String({ description: "The local code proof that settles it as not a bug." }),
-		}),
-	),
-	inconclusive: Type.Array(
-		Type.Object({
-			from: Type.Array(Type.String()),
-			question: Type.String({ description: "The single question a deep check must answer." }),
-			signal_reason: Type.Union([
-				Type.Literal("contested"),
-				Type.Literal("speculative_dismissal"),
-				Type.Literal("unproven_concern"),
-				Type.Literal("other"),
-			]),
-		}),
-	),
-});
-export type VerifyOutput = Static<typeof VerifyOutput>;
-
-export const DeepCheckOutput = Type.Object({
-	verdict: Type.Union([Type.Literal("bug"), Type.Literal("question"), Type.Literal("not_a_bug")]),
-	finding: Type.Optional(Type.Omit(Finding, ["id", "lanes", "beat_dismissals"])),
-	reason: Type.String({ description: "The code proof across every call site you checked." }),
-	call_sites_checked: Type.Array(Type.String()),
-});
-export type DeepCheckOutput = Static<typeof DeepCheckOutput>;
 
 export const HygieneItem = Type.Object({
 	check: Type.String({ description: "Id of the hygiene check, from the profile." }),
@@ -135,13 +53,10 @@ export const HygieneItem = Type.Object({
 });
 export type HygieneItem = Static<typeof HygieneItem>;
 
-export const HygieneOutput = Type.Object({ items: Type.Array(HygieneItem) });
-export type HygieneOutput = Static<typeof HygieneOutput>;
-
 /** What was reviewed. */
 export const Target = Type.Object({
 	kind: Type.Union([Type.Literal("pr"), Type.Literal("commit"), Type.Literal("range")]),
-	repo: Type.String({ description: "owner/name of the upstream repo" }),
+	repo: Type.String({ description: "owner/name of the upstream repo, or local repo name" }),
 	pr: Type.Optional(Type.Integer()),
 	title: Type.Optional(Type.String()),
 	url: Type.Optional(Type.String()),
@@ -173,27 +88,31 @@ export const StageUsage = Type.Object({
 export type StageUsage = Static<typeof StageUsage>;
 
 export const SoloOutput = Type.Object({
-	findings: Type.Array(Type.Omit(Finding, ["id", "lanes", "beat_dismissals"])),
-	hygiene: Type.Array(HygieneItem),
+	findings: Type.Array(Type.Omit(Finding, ["id"])),
+	hygiene: Type.Optional(Type.Array(HygieneItem)),
 });
 export type SoloOutput = Static<typeof SoloOutput>;
 
+export const EngineName = Type.Union([Type.Literal("pi"), Type.Literal("agy")]);
+export type EngineName = Static<typeof EngineName>;
+
+export const ToolsMode = Type.Union([Type.Literal("read-only"), Type.Literal("local-exec")]);
+export type ToolsMode = Static<typeof ToolsMode>;
+
 export const RunResult = Type.Object({
-	schema_version: Type.Literal(1),
+	schema_version: Type.Literal(2),
 	tool_version: Type.String(),
-	/** The agent harness that ran the stages, and whether it ran the pipeline or one solo reviewer. */
-	engine: Type.Literal("pi"),
-	mode: Type.Union([Type.Literal("pipeline"), Type.Literal("solo")]),
-	profile: Type.String(),
-	profile_fingerprint: Type.String({ description: "Hash of every profile file, so benchmark runs are comparable." }),
+	engine: EngineName,
+	tools_mode: ToolsMode,
+	profile: Type.Optional(Type.String()),
+	profile_fingerprint: Type.String({ description: "Hash of prompts (and profile, if any), so benchmark runs are comparable." }),
+	discovered_docs: Type.Array(Type.String()),
+	discovered_skills: Type.Array(Type.String()),
 	started_at: Type.String(),
 	finished_at: Type.String(),
 	target: Target,
-	plan: PlanOutput,
-	lanes_run: Type.Array(Type.String()),
 	findings: Type.Array(Finding),
 	hygiene: Type.Array(HygieneItem),
-	dropped: Type.Array(Type.Object({ from: Type.Array(Type.String()), title: Type.String(), reason: Type.String() })),
 	usage: Type.Array(StageUsage),
 	totals: Type.Object({
 		input_tokens: Type.Integer(),
