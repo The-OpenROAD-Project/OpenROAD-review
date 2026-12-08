@@ -6,6 +6,9 @@
  */
 import type { Finding, HygieneItem, Location, RunResult } from "../core/schema.ts";
 
+/** Hidden HTML marker embedded in review and inline comment bodies so CI can identify prior bot reviews. */
+export const REVIEW_MARKER = "<!-- openroad-review -->";
+
 export interface InlineReviewComment {
 	path: string;
 	line: number;
@@ -87,6 +90,7 @@ function formatInlineBody(f: Finding): string {
 	if (f.locations.length > 1) {
 		parts.push("", "Related locations:", ...f.locations.slice(1).map((l) => `- \`${formatLocation(l)}\``));
 	}
+	parts.push("", REVIEW_MARKER);
 	return parts.join("\n");
 }
 
@@ -159,6 +163,7 @@ export function buildReviewPayload(result: RunResult, diff: string): PullRequest
 	summaryParts.push(
 		"",
 		`<sub>openroad-review ${result.tool_version} (${result.engine}, ${result.tools_mode}${result.profile ? `, profile ${result.profile}` : ""})</sub>`,
+		REVIEW_MARKER,
 	);
 
 	return {
@@ -169,12 +174,19 @@ export function buildReviewPayload(result: RunResult, diff: string): PullRequest
 	};
 }
 
+export interface PostedPullRequestReview {
+	id?: number;
+	nodeId?: string;
+	url?: string;
+	inlineCount: number;
+}
+
 /** Posts the review payload to GitHub via `gh api` (no shell). */
 export async function postPullRequestReview(
 	repo: string,
 	pr: number,
 	payload: PullRequestReviewPayload,
-): Promise<{ url?: string; inlineCount: number }> {
+): Promise<PostedPullRequestReview> {
 	const proc = Bun.spawn(
 		["gh", "api", `repos/${repo}/pulls/${pr}/reviews`, "--method", "POST", "--input", "-"],
 		{
@@ -191,12 +203,16 @@ export async function postPullRequestReview(
 	if (code !== 0) {
 		throw new Error(`gh api repos/${repo}/pulls/${pr}/reviews failed (exit ${code}): ${stderr.trim() || stdout.trim()}`);
 	}
+	let id: number | undefined;
+	let nodeId: string | undefined;
 	let url: string | undefined;
 	try {
-		const parsed = JSON.parse(stdout) as { html_url?: string };
-		url = parsed.html_url;
+		const parsed = JSON.parse(stdout) as { id?: number; node_id?: string; html_url?: string };
+		if (typeof parsed.id === "number") id = parsed.id;
+		if (typeof parsed.node_id === "string") nodeId = parsed.node_id;
+		if (typeof parsed.html_url === "string") url = parsed.html_url;
 	} catch {
 		// ignore non-JSON output
 	}
-	return { url, inlineCount: payload.comments.length };
+	return { id, nodeId, url, inlineCount: payload.comments.length };
 }

@@ -1,0 +1,701 @@
+import { describe, expect, test } from "bun:test";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+	findLatestRunDir,
+	formatCheckRunSummary,
+	formatCheckRunTitle,
+	runFinalize,
+	selectOutdatedBotNodeIds,
+} from "../src/action/finalize.ts";
+import {
+	decideGate,
+	type GitHubEventPayload,
+	hasWritePermission,
+	isReviewCommand,
+	runGate,
+} from "../src/action/gate.ts";
+import type { ActionsLogger, CollaboratorPermission, FetchFn, ReviewNode } from "../src/action/github.ts";
+import type { RunResult } from "../src/core/schema.ts";
+import { REVIEW_MARKER } from "../src/source/github-post.ts";
+
+interface RecordedRequest {
+	method: string;
+	url: string;
+	body?: unknown;
+}
+
+function makeLogger() {
+	const notices: string[] = [];
+	const warnings: string[] = [];
+	const errors: string[] = [];
+	const logger: ActionsLogger = {
+		notice: (m) => notices.push(m),
+		warning: (m) => warnings.push(m),
+		error: (m) => errors.push(m),
+	};
+	return { logger, notices, warnings, errors };
+}
+
+function jsonResponse(data: unknown, status = 200): Response {
+	return new Response(JSON.stringify(data), {
+		status,
+		headers: { "Content-Type": "application/json" },
+	});
+}
+
+function makeRunResult(findings: RunResult["findings"], cost = 1.25): RunResult {
+	return {
+		schema_version: 2,
+		tool_version: "0.1.0",
+		engine: "pi",
+		tools_mode: "read-only",
+		profile_fingerprint: "abc",
+		discovered_docs: [],
+		discovered_skills: [],
+		started_at: "2026-12-08T10:00:00Z",
+		finished_at: "2026-12-08T10:05:00Z",
+		target: {
+			kind: "pr",
+			repo: "org/repo",
+			pr: 42,
+			base: "111111111111",
+			head: "222222222222",
+			files: ["src/a.cc"],
+			additions: 10,
+			deletions: 2,
+		},
+		findings,
+		hygiene: [],
+		usage: [
+			{
+				stage: "review",
+				model: "google/gemini-4-neon",
+				input_tokens: 1000,
+				output_tokens: 500,
+				thinking_tokens: 200,
+				cache_read_tokens: 0,
+				cost_usd: cost,
+				tool_calls: 5,
+				tools: { read_file: 5 },
+				seconds: 42,
+			},
+		],
+		totals: {
+			input_tokens: 1000,
+			output_tokens: 500,
+			cost_usd: cost,
+			seconds: 42,
+		},
+	};
+}
+
+function makeFinding(id: string, kind: "bug" | "question"): RunResult["findings"][number] {
+	return {
+		id,
+		title: `${kind} ${id}`,
+		severity: "high",
+		kind,
+		trigger: "t",
+		consequence: "c",
+		proof: "p",
+		locations: [{ file: "src/a.cc", line: 1, code_snippet: "x" }],
+	};
+}
+
+describe("action gate pure helpers", () => {
+	test("isReviewCommand matches exact /review on first non-empty line, case-insensitive, no args", () => {
+		expect(isReviewCommand("/review")).toBe(true);
+		expect(isReviewCommand("  /REVIEW  ")).toBe(true);
+		expect(isReviewCommand("\n\n  /Review\r\nmore text on line 2")).toBe(true);
+		expect(isReviewCommand("/review extra")).toBe(false);
+		expect(isReviewCommand("/review --model foo")).toBe(false);
+		expect(isReviewCommand("please /review")).toBe(false);
+		expect(isReviewCommand("   \n\t  ")).toBe(false);
+		expect(isReviewCommand(undefined)).toBe(false);
+	});
+
+	test("hasWritePermission accepts admin/write permissions and admin/maintain/write role_name", () => {
+		expect(hasWritePermission({ permission: "admin" })).toBe(true);
+		expect(hasWritePermission({ permission: "write" })).toBe(true);
+		expect(hasWritePermission({ permission: "read", role_name: "maintain" })).toBe(true);
+		expect(hasWritePermission({ permission: "none", role_name: "write" })).toBe(true);
+		expect(hasWritePermission({ permission: "read", role_name: "read" })).toBe(false);
+		expect(hasWritePermission({ permission: "read", role_name: "triage" })).toBe(false);
+		expect(hasWritePermission(null)).toBe(false);
+	});
+});
+
+describe("action gate decision table", () => {
+	const perms: Record<string, CollaboratorPermission | null> = {
+		alice: { permission: "write", role_name: "write" },
+		maintainer: { permission: "read", role_name: "maintain" },
+		bob: { permission: "read", role_name: "read" },
+		outsider: null,
+	};
+	const checkPerm = async (user: string) => perms[user] ?? null;
+
+	const commentPayload = (overrides: Partial<GitHubEventPayload> = {}): GitHubEventPayload => ({
+		action: "created",
+		issue: { number: 42, state: "open", pull_request: { url: "https://api.github.com/repos/org/repo/pulls/42" } },
+		comment: { id: 9001, body: "/review", user: { login: "alice", type: "User" } },
+		...overrides,
+	});
+
+	const prPayload = (overrides: Partial<GitHubEventPayload> = {}): GitHubEventPayload => ({
+		action: "opened",
+		pull_request: { number: 77, state: "open", draft: false, user: { login: "alice", type: "User" } },
+		...overrides,
+	});
+
+	test("comment /review by writer -> run", async () => {
+		const res = await decideGate(
+			{ eventName: "issue_comment", payload: commentPayload(), autoReview: false },
+			checkPerm,
+		);
+		expect(res).toMatchObject({ run: true, source: "issue_comment", prNumber: 42, commentId: 9001 });
+	});
+
+	test("comment /review by maintainer (role_name maintain) -> run", async () => {
+		const res = await decideGate(
+			{
+				eventName: "issue_comment",
+				payload: commentPayload({ comment: { id: 9002, body: "\n /REVIEW ", user: { login: "maintainer", type: "User" } } }),
+				autoReview: false,
+			},
+			checkPerm,
+		);
+		expect(res).toMatchObject({ run: true, prNumber: 42, commentId: 9002 });
+	});
+
+	test("comment /review by reader -> skip", async () => {
+		const res = await decideGate(
+			{
+				eventName: "issue_comment",
+				payload: commentPayload({ comment: { id: 9003, body: "/review", user: { login: "bob", type: "User" } } }),
+				autoReview: true,
+			},
+			checkPerm,
+		);
+		expect(res.run).toBe(false);
+	});
+
+	test("comment /review by bot -> skip", async () => {
+		let permChecked = false;
+		const res = await decideGate(
+			{
+				eventName: "issue_comment",
+				payload: commentPayload({
+					comment: { id: 9004, body: "/review", user: { login: "openroad-review[bot]", type: "Bot" } },
+				}),
+				autoReview: true,
+			},
+			async () => {
+				permChecked = true;
+				return { permission: "admin" };
+			},
+		);
+		expect(res.run).toBe(false);
+		expect(permChecked).toBe(false);
+	});
+
+	test("non-/review comment -> skip", async () => {
+		const res = await decideGate(
+			{
+				eventName: "issue_comment",
+				payload: commentPayload({ comment: { id: 9005, body: "looks good!", user: { login: "alice", type: "User" } } }),
+				autoReview: true,
+			},
+			checkPerm,
+		);
+		expect(res.run).toBe(false);
+	});
+
+	test("/review with extra arguments -> skip", async () => {
+		const res = await decideGate(
+			{
+				eventName: "issue_comment",
+				payload: commentPayload({ comment: { id: 9006, body: "/review extra", user: { login: "alice", type: "User" } } }),
+				autoReview: true,
+			},
+			checkPerm,
+		);
+		expect(res.run).toBe(false);
+	});
+
+	test("comment on plain issue (no pull_request) -> skip", async () => {
+		const res = await decideGate(
+			{
+				eventName: "issue_comment",
+				payload: commentPayload({ issue: { number: 42, state: "open" } }),
+				autoReview: true,
+			},
+			checkPerm,
+		);
+		expect(res.run).toBe(false);
+	});
+
+	test("comment /review on closed PR -> skip", async () => {
+		const res = await decideGate(
+			{
+				eventName: "issue_comment",
+				payload: commentPayload({
+					issue: { number: 42, state: "closed", pull_request: {} },
+				}),
+				autoReview: true,
+			},
+			checkPerm,
+		);
+		expect(res.run).toBe(false);
+	});
+
+	test("auto-review on opened by writer -> run", async () => {
+		const res = await decideGate(
+			{ eventName: "pull_request_target", payload: prPayload(), autoReview: true },
+			checkPerm,
+		);
+		expect(res).toMatchObject({ run: true, source: "pull_request", prNumber: 77 });
+	});
+
+	test("auto-review with auto_review false -> skip", async () => {
+		const res = await decideGate(
+			{ eventName: "pull_request_target", payload: prPayload(), autoReview: false },
+			checkPerm,
+		);
+		expect(res.run).toBe(false);
+	});
+
+	test("draft opened -> skip", async () => {
+		const res = await decideGate(
+			{
+				eventName: "pull_request",
+				payload: prPayload({
+					pull_request: { number: 77, state: "open", draft: true, user: { login: "alice", type: "User" } },
+				}),
+				autoReview: true,
+			},
+			checkPerm,
+		);
+		expect(res.run).toBe(false);
+	});
+
+	test("ready_for_review by writer -> run", async () => {
+		const res = await decideGate(
+			{
+				eventName: "pull_request_target",
+				payload: prPayload({ action: "ready_for_review" }),
+				autoReview: true,
+			},
+			checkPerm,
+		);
+		expect(res).toMatchObject({ run: true, prNumber: 77 });
+	});
+
+	test("reopened by reader -> skip", async () => {
+		const res = await decideGate(
+			{
+				eventName: "pull_request_target",
+				payload: prPayload({
+					action: "reopened",
+					pull_request: { number: 77, state: "open", draft: false, user: { login: "bob", type: "User" } },
+				}),
+				autoReview: true,
+			},
+			checkPerm,
+		);
+		expect(res.run).toBe(false);
+	});
+
+	test("unsupported pull_request action (synchronize) -> skip", async () => {
+		const res = await decideGate(
+			{ eventName: "pull_request", payload: prPayload({ action: "synchronize" }), autoReview: true },
+			checkPerm,
+		);
+		expect(res.run).toBe(false);
+	});
+
+	test("explicit pr_number -> run without permission gate", async () => {
+		let permChecked = false;
+		const res = await decideGate(
+			{ eventName: "workflow_dispatch", payload: {}, inputPrNumber: "123", autoReview: false },
+			async () => {
+				permChecked = true;
+				return null;
+			},
+		);
+		expect(res).toMatchObject({ run: true, source: "explicit", prNumber: 123 });
+		expect(permChecked).toBe(false);
+	});
+});
+
+describe("runGate end-to-end with fake fetch", () => {
+	test("handles /review on a draft PR, adds eyes reaction, creates in_progress check run, and writes outputs", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "or-gate-test-"));
+		try {
+			const eventPath = join(dir, "event.json");
+			const outputPath = join(dir, "github-output.txt");
+			writeFileSync(
+				eventPath,
+				JSON.stringify({
+					action: "created",
+					issue: { number: 42, state: "open", pull_request: {} },
+					comment: { id: 555, body: "/review", user: { login: "alice", type: "User" } },
+				}),
+			);
+			writeFileSync(outputPath, "");
+
+			const calls: RecordedRequest[] = [];
+			const fakeFetch: FetchFn = async (url, init) => {
+				const method = init?.method ?? "GET";
+				const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+				calls.push({ method, url, body });
+
+				if (url.endsWith("/repos/org/repo/collaborators/alice/permission")) {
+					return jsonResponse({ permission: "write", role_name: "write" });
+				}
+				if (url.endsWith("/repos/org/repo/pulls/42")) {
+					// Draft PRs ARE allowed for /review
+					return jsonResponse({ number: 42, state: "open", draft: true, head: { sha: "deadbeef1234" } });
+				}
+				if (url.endsWith("/repos/org/repo/issues/comments/555/reactions")) {
+					return jsonResponse({ id: 1, content: "eyes" }, 201);
+				}
+				if (url.endsWith("/repos/org/repo/check-runs")) {
+					return jsonResponse({ id: 8888 }, 201);
+				}
+				return jsonResponse({ message: "unexpected" }, 404);
+			};
+
+			const { logger, warnings } = makeLogger();
+			const result = await runGate({
+				env: {
+					GH_TOKEN: "tok",
+					GITHUB_API_URL: "https://api.example.test",
+					GITHUB_SERVER_URL: "https://github.example.test",
+					GITHUB_REPOSITORY: "org/repo",
+					GITHUB_RUN_ID: "999",
+					GITHUB_EVENT_NAME: "issue_comment",
+					GITHUB_EVENT_PATH: eventPath,
+					GITHUB_OUTPUT: outputPath,
+					INPUT_AUTO_REVIEW: "false",
+				},
+				fetchFn: fakeFetch,
+				logger,
+			});
+
+			expect(warnings).toEqual([]);
+			expect(result).toMatchObject({
+				run: true,
+				prNumber: 42,
+				headSha: "deadbeef1234",
+				commentId: 555,
+				checkRunId: 8888,
+			});
+
+			const outputText = readFileSync(outputPath, "utf8");
+			expect(outputText).toContain("run=true\n");
+			expect(outputText).toContain("pr_number=42\n");
+			expect(outputText).toContain("head_sha=deadbeef1234\n");
+			expect(outputText).toContain("comment_id=555\n");
+			expect(outputText).toContain("check_run_id=8888\n");
+
+			const reactionCall = calls.find((c) => c.url.endsWith("/reactions"));
+			expect(reactionCall?.body).toEqual({ content: "eyes" });
+
+			const checkCall = calls.find((c) => c.url.endsWith("/check-runs"));
+			expect(checkCall?.body).toEqual({
+				name: "OpenROAD Review",
+				head_sha: "deadbeef1234",
+				status: "in_progress",
+				details_url: "https://github.example.test/org/repo/actions/runs/999",
+			});
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	test("treats reaction and check-run failures as non-fatal warnings", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "or-gate-warn-"));
+		try {
+			const eventPath = join(dir, "event.json");
+			const outputPath = join(dir, "github-output.txt");
+			writeFileSync(
+				eventPath,
+				JSON.stringify({
+					action: "created",
+					issue: { number: 12, state: "open", pull_request: {} },
+					comment: { id: 77, body: "/review", user: { login: "alice", type: "User" } },
+				}),
+			);
+			writeFileSync(outputPath, "");
+
+			const fakeFetch: FetchFn = async (url) => {
+				if (url.endsWith("/collaborators/alice/permission")) return jsonResponse({ permission: "admin" });
+				if (url.endsWith("/pulls/12")) return jsonResponse({ number: 12, state: "open", head: { sha: "abc" } });
+				return jsonResponse({ message: "forbidden" }, 403);
+			};
+
+			const { logger, warnings } = makeLogger();
+			const result = await runGate({
+				env: {
+					GH_TOKEN: "tok",
+					GITHUB_REPOSITORY: "org/repo",
+					GITHUB_EVENT_NAME: "issue_comment",
+					GITHUB_EVENT_PATH: eventPath,
+					GITHUB_OUTPUT: outputPath,
+				},
+				fetchFn: fakeFetch,
+				logger,
+			});
+
+			expect(result.run).toBe(true);
+			expect(result.checkRunId).toBeUndefined();
+			expect(warnings).toHaveLength(2);
+			expect(readFileSync(outputPath, "utf8")).toContain("run=true\n");
+			expect(readFileSync(outputPath, "utf8")).toContain("check_run_id=\n");
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+});
+
+describe("check-run formatting", () => {
+	test("formats titles for bugs, questions, clean reviews, and incomplete runs", () => {
+		expect(
+			formatCheckRunTitle("success", makeRunResult([makeFinding("F1", "bug"), makeFinding("F2", "bug"), makeFinding("F3", "question")])),
+		).toBe("2 bugs, 1 question");
+		expect(formatCheckRunTitle("success", makeRunResult([makeFinding("F1", "bug")]))).toBe("1 bug");
+		expect(formatCheckRunTitle("success", makeRunResult([makeFinding("F1", "question"), makeFinding("F2", "question")]))).toBe(
+			"2 questions",
+		);
+		expect(formatCheckRunTitle("success", makeRunResult([]))).toBe("No correctness findings");
+		expect(formatCheckRunTitle("failure", makeRunResult([]))).toBe("Review did not complete");
+		expect(formatCheckRunTitle("cancelled", undefined)).toBe("Review did not complete");
+		expect(formatCheckRunTitle("success", undefined)).toBe("Review did not complete");
+	});
+
+	test("formats summary with counts, model, cost, and review link", () => {
+		const summary = formatCheckRunSummary("success", makeRunResult([makeFinding("F1", "bug")], 2.5), {
+			review_id: 100,
+			node_id: "PRR_new",
+			url: "https://github.com/org/repo/pull/42#pullrequestreview-100",
+			inline_count: 1,
+		});
+		expect(summary).toContain("1 bug, 0 questions");
+		expect(summary).toContain("google/gemini-4-neon");
+		expect(summary).toContain("$2.50");
+		expect(summary).toContain("https://github.com/org/repo/pull/42#pullrequestreview-100");
+	});
+});
+
+describe("finalize minimization selection and runFinalize", () => {
+	test("selectOutdatedBotNodeIds picks only marked, non-minimized, non-current reviews and comments", () => {
+		const reviews: ReviewNode[] = [
+			{
+				id: "PRR_old_bot",
+				databaseId: 10,
+				body: `Old review\n${REVIEW_MARKER}`,
+				isMinimized: false,
+				comments: [
+					{ id: "PRRC_old_1", body: `Inline 1\n${REVIEW_MARKER}`, isMinimized: false },
+					{ id: "PRRC_old_already", body: `Inline 2\n${REVIEW_MARKER}`, isMinimized: true },
+					{ id: "PRRC_human_reply", body: "Human reply without marker", isMinimized: false },
+				],
+			},
+			{
+				id: "PRR_old_already_min",
+				databaseId: 11,
+				body: `Already minimized\n${REVIEW_MARKER}`,
+				isMinimized: true,
+				comments: [{ id: "PRRC_old_3", body: `Still open\n${REVIEW_MARKER}`, isMinimized: false }],
+			},
+			{
+				id: "PRR_human",
+				databaseId: 12,
+				body: "Human review LGTM",
+				isMinimized: false,
+				comments: [{ id: "PRRC_human_1", body: "Nit: rename variable", isMinimized: false }],
+			},
+			{
+				id: "PRR_current",
+				databaseId: 20,
+				body: `Current review\n${REVIEW_MARKER}`,
+				isMinimized: false,
+				comments: [{ id: "PRRC_current_1", body: `Current inline\n${REVIEW_MARKER}`, isMinimized: false }],
+			},
+		];
+
+		expect(selectOutdatedBotNodeIds(reviews, { reviewId: 20, nodeId: "PRR_current" })).toEqual([
+			"PRR_old_bot",
+			"PRRC_old_1",
+			"PRRC_old_3",
+		]);
+
+		// Also matches current review by databaseId alone if nodeId is absent
+		expect(selectOutdatedBotNodeIds(reviews, { reviewId: 20 })).toEqual([
+			"PRR_old_bot",
+			"PRRC_old_1",
+			"PRRC_old_3",
+		]);
+	});
+
+	test("runFinalize updates check run (neutral), reacts rocket, and minimizes outdated bot reviews on success", async () => {
+		const home = mkdtempSync(join(tmpdir(), "or-finalize-test-"));
+		try {
+			const runDir = join(home, "runs", "pr-42", "222222222222-20261208-100000");
+			mkdirSync(runDir, { recursive: true });
+			writeFileSync(
+				join(runDir, "findings.json"),
+				JSON.stringify(makeRunResult([makeFinding("F1", "bug"), makeFinding("F2", "question")], 1.5)),
+			);
+			writeFileSync(
+				join(runDir, "posted.json"),
+				JSON.stringify({
+					review_id: 200,
+					node_id: "PRR_current",
+					url: "https://github.com/org/repo/pull/42#pullrequestreview-200",
+					inline_count: 1,
+				}),
+			);
+
+			expect(findLatestRunDir(home, 42)).toBe(runDir);
+
+			const minimized: string[] = [];
+			const calls: RecordedRequest[] = [];
+			const fakeFetch: FetchFn = async (url, init) => {
+				const method = init?.method ?? "GET";
+				const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+				calls.push({ method, url, body });
+
+				if (url.endsWith("/check-runs/8888") && method === "PATCH") {
+					return jsonResponse({ id: 8888 });
+				}
+				if (url.endsWith("/issues/comments/555/reactions") && method === "POST") {
+					return jsonResponse({ id: 2, content: "rocket" }, 201);
+				}
+				if (url === "https://api.example.test/graphql") {
+					const q = String((body as { query?: string })?.query ?? "");
+					if (q.includes("reviews(")) {
+						return jsonResponse({
+							data: {
+								repository: {
+									pullRequest: {
+										reviews: {
+											pageInfo: { hasNextPage: false, endCursor: null },
+											nodes: [
+												{
+													id: "PRR_old",
+													databaseId: 100,
+													body: `Old\n${REVIEW_MARKER}`,
+													isMinimized: false,
+													comments: {
+														nodes: [{ id: "PRRC_old", body: `Old inline\n${REVIEW_MARKER}`, isMinimized: false }],
+													},
+												},
+												{
+													id: "PRR_current",
+													databaseId: 200,
+													body: `New\n${REVIEW_MARKER}`,
+													isMinimized: false,
+													comments: {
+														nodes: [{ id: "PRRC_new", body: `New inline\n${REVIEW_MARKER}`, isMinimized: false }],
+													},
+												},
+											],
+										},
+									},
+								},
+							},
+						});
+					}
+					if (q.includes("minimizeComment")) {
+						const vars = (body as { variables?: { subjectId?: string } }).variables;
+						if (vars?.subjectId) minimized.push(vars.subjectId);
+						return jsonResponse({ data: { minimizeComment: { minimizedComment: { isMinimized: true } } } });
+					}
+				}
+				return jsonResponse({ message: "unexpected" }, 404);
+			};
+
+			const { logger, warnings } = makeLogger();
+			const summary = await runFinalize({
+				env: {
+					GH_TOKEN: "tok",
+					GITHUB_API_URL: "https://api.example.test",
+					GITHUB_GRAPHQL_URL: "https://api.example.test/graphql",
+					GITHUB_REPOSITORY: "org/repo",
+					REVIEW_OUTCOME: "success",
+					INPUT_POST: "true",
+					PR_NUMBER: "42",
+					COMMENT_ID: "555",
+					CHECK_RUN_ID: "8888",
+					OPENROAD_REVIEW_HOME: home,
+				},
+				fetchFn: fakeFetch,
+				logger,
+				now: () => new Date("2026-12-08T10:06:00Z"),
+			});
+
+			expect(warnings).toEqual([]);
+			expect(summary.checkRunUpdated).toBe(true);
+			expect(summary.reactionAdded).toBe("rocket");
+			expect(summary.minimizedIds).toEqual(["PRR_old", "PRRC_old"]);
+			expect(minimized).toEqual(["PRR_old", "PRRC_old"]);
+
+			const patchCall = calls.find((c) => c.method === "PATCH");
+			expect(patchCall?.body).toMatchObject({
+				status: "completed",
+				conclusion: "neutral",
+				completed_at: "2026-12-08T10:06:00.000Z",
+				output: {
+					title: "1 bug, 1 question",
+				},
+			});
+			const reactCall = calls.find((c) => c.url.endsWith("/reactions"));
+			expect(reactCall?.body).toEqual({ content: "rocket" });
+		} finally {
+			rmSync(home, { recursive: true, force: true });
+		}
+	});
+
+	test("runFinalize reacts confused, completes neutral check run, and skips minimization on failure", async () => {
+		const calls: RecordedRequest[] = [];
+		const fakeFetch: FetchFn = async (url, init) => {
+			const method = init?.method ?? "GET";
+			const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+			calls.push({ method, url, body });
+			return jsonResponse({ ok: true });
+		};
+
+		const { logger, warnings } = makeLogger();
+		const summary = await runFinalize({
+			env: {
+				GH_TOKEN: "tok",
+				GITHUB_REPOSITORY: "org/repo",
+				REVIEW_OUTCOME: "failure",
+				INPUT_POST: "true",
+				PR_NUMBER: "42",
+				COMMENT_ID: "555",
+				CHECK_RUN_ID: "8888",
+				OPENROAD_REVIEW_HOME: "/nonexistent/path",
+			},
+			fetchFn: fakeFetch,
+			logger,
+		});
+
+		expect(warnings).toEqual([]);
+		expect(summary.checkRunUpdated).toBe(true);
+		expect(summary.reactionAdded).toBe("confused");
+		expect(summary.minimizedIds).toEqual([]);
+		expect(calls.some((c) => c.url.includes("graphql"))).toBe(false);
+
+		const patchCall = calls.find((c) => c.method === "PATCH");
+		expect(patchCall?.body).toMatchObject({
+			conclusion: "neutral",
+			output: { title: "Review did not complete" },
+		});
+		const reactCall = calls.find((c) => c.url.endsWith("/reactions"));
+		expect(reactCall?.body).toEqual({ content: "confused" });
+	});
+});

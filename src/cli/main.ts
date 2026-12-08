@@ -246,6 +246,19 @@ async function main(argv: string[]): Promise<number> {
 	if (values.post && target.pr !== undefined) {
 		const payload = buildReviewPayload(output.result, output.diff);
 		const posted = await postPullRequestReview(target.repo, target.pr, payload);
+		writeFileSync(
+			join(dir, "posted.json"),
+			`${JSON.stringify(
+				{
+					review_id: posted.id,
+					node_id: posted.nodeId,
+					url: posted.url,
+					inline_count: posted.inlineCount,
+				},
+				null,
+				2,
+			)}\n`,
+		);
 		log(`Posted PR review (${posted.inlineCount} inline comment(s))${posted.url ? `: ${posted.url}` : ""}`);
 	}
 
