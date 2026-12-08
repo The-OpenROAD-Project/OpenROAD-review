@@ -7,10 +7,9 @@ GitHub App passed via `app_id` and `private_key`.
 
 - **Dedicated bot identity:** reviews, inline comments, reactions, and check
   runs appear as `openroad-review[bot]` instead of `github-actions[bot]`.
-- **Cross-organization access:** a workflow in a private organization (such as
-  `The-OpenROAD-Project-private`) can mint a short-lived read token for
-  `The-OpenROAD-Project/OpenROAD-review` to check out the action alongside a
-  token for the target repository, without maintaining personal access tokens.
+- **One App for several organizations:** the App is public, so the same App
+  can be installed on more than one organization (for example
+  `The-OpenROAD-Project` and `The-OpenROAD-Project-private`).
 - **Custom avatar:** the bot has a recognizable icon on pull requests.
 
 ## Create the App from `app-manifest.json`
@@ -78,8 +77,8 @@ upload `assets/openroad-logo.png` (the OpenROAD logo) as the App logo.
 ## Install the App and store org credentials
 
 1. Install the App on both **The-OpenROAD-Project** and
-   **The-OpenROAD-Project-private**, granting access to `OpenROAD-review` and
-   each target repository where reviews should run.
+   **The-OpenROAD-Project-private**, granting access to each target repository
+   where reviews should run.
 2. In each organization's **Settings → Secrets and variables → Actions**:
    - Create an organization **variable** `OPENROAD_REVIEW_APP_ID` set to the
      App's `id` (or `client_id`).

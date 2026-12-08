@@ -103,7 +103,7 @@ jobs:
       cancel-in-progress: true
     runs-on: ubuntu-latest
     steps:
-      - uses: The-OpenROAD-Project/OpenROAD-review@main
+      - uses: The-OpenROAD-Project/OpenROAD-review@v1
         with:
           auto_review: "true"
           app_id: ${{ vars.OPENROAD_REVIEW_APP_ID }}

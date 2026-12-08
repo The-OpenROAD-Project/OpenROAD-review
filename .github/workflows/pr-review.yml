@@ -38,25 +38,12 @@ on:
         required: false
         type: boolean
         default: true
-      tool_repo:
-        description: Repository containing OpenROAD-review
-        required: false
-        type: string
-        default: The-OpenROAD-Project/OpenROAD-review
-      tool_ref:
-        description: Git ref (branch, tag, or SHA) of OpenROAD-review to run
-        required: false
-        type: string
-        default: main
     secrets:
       GEMINI_API_KEY:
         required: false
       ANTHROPIC_API_KEY:
         required: false
       OPENAI_API_KEY:
-        required: false
-      OPENROAD_REVIEW_TOKEN:
-        description: Token with read access to tool_repo while it is private
         required: false
       OPENROAD_REVIEW_APP_PRIVATE_KEY:
         description: Optional GitHub App private key PEM used with app_id
@@ -79,12 +66,14 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
+      # Run the action from the same commit as this workflow file, so callers
+      # pinned to a tag or SHA get a matching action.
       - name: Check out OpenROAD-review
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          repository: ${{ inputs.tool_repo }}
-          ref: ${{ inputs.tool_ref }}
-          token: ${{ secrets.OPENROAD_REVIEW_TOKEN || github.token }}
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          persist-credentials: false
           path: _openroad-review
 
       - name: Review

@@ -95,7 +95,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: The-OpenROAD-Project/OpenROAD-review@main
+      - uses: The-OpenROAD-Project/OpenROAD-review@v1
         with:
           auto_review: "true"
           app_id: ${{ vars.OPENROAD_REVIEW_APP_ID }}
@@ -106,14 +106,11 @@ jobs:
 The job-level `if:` ensures unrelated PR or issue comments never start a job or
 cancel an in-progress review in the same concurrency group.
 
-### B. Private-organization repository (`/review` only, cross-org App checkout)
+### B. `/review` only (no automatic reviews)
 
-When a repository in another organization (such as
-`The-OpenROAD-Project-private`) runs OpenROAD-review while the tool repo is
-private or in `The-OpenROAD-Project`, mint an App token scoped to
-`The-OpenROAD-Project/OpenROAD-review` to check out the action, then invoke
-`./_openroad-review` with `app_id` and `private_key` (or pass a second App token
-minted for the current repository via `github_token`):
+Drop the `pull_request_target` trigger and set `auto_review: "false"`; reviews
+then run only when someone with write access comments `/review`. This is how
+the private-organization repositories use it:
 
 ```yaml
 # .github/workflows/ai-review.yml
@@ -131,40 +128,27 @@ permissions:
 
 jobs:
   review:
-    if: >-
-      github.event_name != 'issue_comment' ||
-      (github.event.issue.pull_request && startsWith(github.event.comment.body, '/review'))
+    if: github.event.issue.pull_request && startsWith(github.event.comment.body, '/review')
     concurrency:
-      group: openroad-review-${{ github.repository }}-${{ github.event.pull_request.number || github.event.issue.number }}
+      group: openroad-review-${{ github.repository }}-${{ github.event.issue.number }}
       cancel-in-progress: true
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - name: Create token for OpenROAD-review checkout
-        id: tool-token
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
-        with:
-          client-id: ${{ vars.OPENROAD_REVIEW_APP_ID }}
-          private-key: ${{ secrets.OPENROAD_REVIEW_APP_PRIVATE_KEY }}
-          owner: The-OpenROAD-Project
-          repositories: OpenROAD-review
-
-      - name: Check out OpenROAD-review
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: The-OpenROAD-Project/OpenROAD-review
-          ref: main
-          token: ${{ steps.tool-token.outputs.token }}
-          path: _openroad-review
-
-      - name: Review
-        uses: ./_openroad-review
+      - uses: The-OpenROAD-Project/OpenROAD-review@v1
         with:
           auto_review: "false"
           app_id: ${{ vars.OPENROAD_REVIEW_APP_ID }}
           private_key: ${{ secrets.OPENROAD_REVIEW_APP_PRIVATE_KEY }}
           gemini_api_key: ${{ secrets.GEMINI_API_KEY }}
 ```
+
+### Pinning a version
+
+`@v1` follows the latest `1.x` release. To pin exactly, use the release
+commit SHA with a version comment, e.g.
+`The-OpenROAD-Project/OpenROAD-review@<sha> # v1.0.0`; Dependabot's
+`github-actions` ecosystem keeps that pin up to date.
 
 ## Reusable workflow
 
@@ -175,7 +159,7 @@ comment filtering, per-PR concurrency, and artifact upload for `review.md` and
 ```yaml
 jobs:
   review:
-    uses: The-OpenROAD-Project/OpenROAD-review/.github/workflows/pr-review.yml@main
+    uses: The-OpenROAD-Project/OpenROAD-review/.github/workflows/pr-review.yml@v1
     with:
       auto_review: true
       app_id: ${{ vars.OPENROAD_REVIEW_APP_ID }}
@@ -185,9 +169,10 @@ jobs:
 ```
 
 Inputs: `pr_number` (optional string override), `auto_review` (default `true`),
-`app_id`, `model`, `thinking`, `profile`, `post`, `tool_repo`, `tool_ref`.
+`app_id`, `model`, `thinking`, `profile`, `post`. The workflow runs the
+action from its own commit, so the ref you call it at is the version you get.
 Secrets: `GEMINI_API_KEY`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`,
-`OPENROAD_REVIEW_TOKEN`, `OPENROAD_REVIEW_APP_PRIVATE_KEY`.
+`OPENROAD_REVIEW_APP_PRIVATE_KEY`.
 
 ## Security model in CI
 
