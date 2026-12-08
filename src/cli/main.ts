@@ -32,14 +32,14 @@ Usage:
 Options:
   --repo-path <dir>    local git clone (default: current git repo, OPENROAD_REVIEW_REPO_PATH, or config)
   --checkout <dir>     existing branch checkout to inspect directly (e.g. in CI)
-  --profile <name|dir> optional profile overlay (default: none; uses in-repo docs & skills)
+  --profile <dir>      optional profile overlay (default: none; uses in-repo docs & skills)
   --engine pi|agy      agent harness (default pi; agy kept for benchmarking)
   --model <p/id>       model for review, e.g. google/gemini-4-neon (or OPENROAD_REVIEW_MODEL)
   --thinking <level>   thinking level: off, low, medium, high (default high)
   --allow-exec         local-only: enable shell & file edit tools in isolated checkout (blocked in CI)
   --trust-head-docs    load in-repo docs/skills from head instead of base (local dev only)
   --post               post findings as a GitHub PR COMMENT review with inline comments (PR targets only)
-  --cases <file>       benchmark cases (default bench/<profile|openroad>/cases.json)
+  --cases <file>       benchmark cases (default bench/openroad/cases.json)
   --json               print findings.json to stdout instead of the summary
 
 Config: ${CONFIG_PATH}
@@ -179,7 +179,7 @@ async function main(argv: string[]): Promise<number> {
 	const profile = cfg.profile ? loadProfile(profileDir(cfg.profile)) : undefined;
 
 	if (command === "bench") {
-		const casesPath = values.cases ?? join(REPO_ROOT, "bench", profile?.name ?? "openroad", "cases.json");
+		const casesPath = values.cases ?? join(REPO_ROOT, "bench", "openroad", "cases.json");
 		const { dir, results } = await runBench({
 			casesPath,
 			resumeDir: values.resume,

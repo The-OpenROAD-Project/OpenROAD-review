@@ -3,7 +3,7 @@
  * variables, overridden by flags.
  */
 import { existsSync, readFileSync } from "node:fs";
-import { isAbsolute, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import type { ModelChoice } from "../core/agent.ts";
 import { OPENROAD_REVIEW_HOME } from "../core/agent.ts";
 import type { ModelConfig } from "../core/review.ts";
@@ -71,8 +71,7 @@ export function loadConfig(flags: {
 	};
 }
 
-/** A profile name (bundled under profiles/) or a path to a profile directory. */
-export function profileDir(nameOrPath: string): string {
-	if (isAbsolute(nameOrPath) || nameOrPath.includes("/") || nameOrPath.includes("\\")) return resolve(nameOrPath);
-	return join(REPO_ROOT, "profiles", nameOrPath);
+/** The path to a profile directory, resolved against the working directory. */
+export function profileDir(path: string): string {
+	return resolve(path);
 }

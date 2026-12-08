@@ -11,8 +11,8 @@ interface in `src/core/agent.ts`:
 ## Comparing benchmark runs
 
 ```sh
-openroad-review bench --profile openroad --only a,b,c --engine pi
-openroad-review bench --profile openroad --only a,b,c --engine agy
+openroad-review bench --only a,b,c --engine pi
+openroad-review bench --only a,b,c --engine agy
 openroad-review bench-compare ~/.openroad-review/bench/<run1> ~/.openroad-review/bench/<run2>
 ```
 

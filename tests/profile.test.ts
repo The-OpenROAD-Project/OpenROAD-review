@@ -1,7 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { REPO_ROOT } from "../src/cli/config.ts";
 import { canonicalPath, hygieneCheckIds, loadProfile, notesFor } from "../src/core/profile.ts";
 import { fill } from "../src/core/review.ts";
 import { FIXTURE_PROFILE } from "./helpers.ts";
@@ -45,14 +43,6 @@ describe("profile", () => {
 
 	test("rejects an invalid manifest", () => {
 		expect(() => loadProfile(join(FIXTURE_PROFILE, "lanes"))).toThrow(/profile file missing/);
-	});
-
-	const openroad = join(REPO_ROOT, "profiles", "openroad");
-	test.if(existsSync(join(openroad, "profile.json")))("the bundled openroad profile loads and every lane file exists", () => {
-		const p = loadProfile(openroad);
-		expect(p.lanes.map((l) => l.id).sort()).toEqual(["determinism", "hier-netlist", "lifetime-state", "memory-numerics"]);
-		expect(p.hygieneChecks.length).toBeGreaterThan(0);
-		for (const n of p.maintainers) expect(n.paths.length).toBeGreaterThan(0);
 	});
 });
 

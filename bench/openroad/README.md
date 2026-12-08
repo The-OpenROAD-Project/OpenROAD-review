@@ -63,8 +63,8 @@ after `Fixed-by`: a "fix" that was itself a bug means there was no bug).
 | core | 6 | 5 | 1 |
 | total | 29 | 17 | 12 |
 
-The lane is the profile lane expected to catch the bug (`core` for the always-on
-lanes). It is for reporting only; the run does not see it.
+The lane is the bug class the case belongs to (`core` for bugs outside the four
+classes). It groups recall in the report; the run does not see it.
 
 ## Adding a case
 

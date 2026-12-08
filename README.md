@@ -139,8 +139,7 @@ so changes take effect after they merge.
 
 For knowledge you want to keep outside the target repository, a profile
 overlay adds focus briefs, module notes and a hygiene checklist:
-`--profile <name|dir>`. See [docs/profile-format.md](docs/profile-format.md);
-`profiles/openroad/` is the bundled example.
+`--profile <dir>`. See [docs/profile-format.md](docs/profile-format.md).
 
 ## Tools and safety
 
@@ -175,7 +174,6 @@ Optional `~/.openroad-review/config.json`:
 ```json
 {
   "repo_path": "/path/to/repo",
-  "profile": "openroad",
   "models": {
     "default": { "model": "google/gemini-4-neon", "thinking": "high" },
     "stages": { "judge": { "model": "google/gemini-3.8-flash", "thinking": "low" } }
@@ -194,8 +192,8 @@ introduced it and the commit that fixed it. `bench` reviews every introducing
 commit and reports how many bugs the review caught.
 
 ```sh
-openroad-review bench --profile openroad --only case-a,case-b
-openroad-review bench --profile openroad --engine agy   # same cases on the Antigravity CLI
+openroad-review bench --only case-a,case-b
+openroad-review bench --engine agy   # same cases on the Antigravity CLI
 openroad-review bench-compare ~/.openroad-review/bench/<run1> ~/.openroad-review/bench/<run2>
 ```
 
@@ -211,7 +209,7 @@ Format: [docs/benchmark-format.md](docs/benchmark-format.md). Engines:
 | `src/cli/` | Command line, configuration, Markdown rendering, run directories. |
 | `src/action/` | GitHub Action gate, finalize (check run, reactions, outdated review minimization), and minimal GitHub REST/GraphQL client. |
 | `src/bench/` | Benchmark runner and run comparison. |
-| `profiles/openroad/`, `bench/openroad/` | Example profile and benchmark for OpenROAD. |
+| `bench/openroad/` | Benchmark of real OpenROAD bugs. |
 | `action.yml`, `.github/workflows/pr-review.yml`, `app-manifest.json` | GitHub Action, reusable workflow, and GitHub App manifest. |
 
 Design rationale: [docs/design.md](docs/design.md).

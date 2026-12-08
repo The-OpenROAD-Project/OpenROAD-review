@@ -7,15 +7,14 @@ repository's own guidance (`AGENTS.md`, `CLAUDE.md`, `REVIEW.md`,
 review knowledge there first: it helps every agent that works on the repo, not
 just this reviewer.
 
-A profile is an optional overlay, passed with `--profile <name|dir>`, for
+A profile is an optional overlay, passed with `--profile <dir>`, for
 knowledge you do not want in the target repository: extra focus briefs,
 per-module notes, false-positive lists, and a hygiene checklist. The engine
 (`src/core/`) holds only universal procedure; a profile holds only judgment
-about one codebase. `profiles/openroad/` is the bundled example and the one the
-OpenROAD benchmark runs against.
+about one codebase. No profiles are bundled.
 
 ```
-profiles/<name>/
+<profile-dir>/
   profile.json          manifest (below)
   core.md               orientation and hard rules, added to the system prompt
   false-positives.md    patterns that are not bugs, and dismissals that are never valid

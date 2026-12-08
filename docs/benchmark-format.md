@@ -31,8 +31,8 @@ match Sashiko's `benchmark.json`, so cases can move between the two.
 
 - `Commit` and `Fixed-by` are full 40-character shas, both reachable from the
   upstream default branch.
-- `lane` is the profile lane expected to catch it, or `"core"` for the always-on
-  lanes. It is for reporting recall per lane; the run does not see it.
+- `lane` is the bug class the case belongs to, or `"core"` for anything else.
+  It groups recall in the report; the run does not see it.
 - `buggy_locations` are where the bug lives at `Commit` (the lines the fix
   changed, mapped back). They help the judge and the per-lane report.
 - `confidence` is how sure the tracing is that `Commit` introduced the bug:
