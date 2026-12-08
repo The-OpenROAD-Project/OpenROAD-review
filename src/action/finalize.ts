@@ -122,6 +122,8 @@ export function formatCheckRunSummary(
 ): string {
 	if (outcome !== "success" || !result) {
 		const lines = [`Review did not complete (outcome: \`${outcome || "unknown"}\`).`];
+		const errors = result?.usage.filter((u) => u.error).map((u) => `- \`${u.stage}\`: ${u.error}`) ?? [];
+		if (errors.length > 0) lines.push("", ...errors);
 		if (posted?.url) lines.push("", `- **Review:** [View posted review](${posted.url})`);
 		return lines.join("\n");
 	}

@@ -243,6 +243,13 @@ async function main(argv: string[]): Promise<number> {
 	const dir = runDirFor(cfg.runsDir, output.result.target, output.result.started_at);
 	writeRun(dir, output);
 
+	const failed = output.result.usage.find((u) => u.error);
+	if (failed) {
+		// An incomplete review must never look like a clean one on the PR.
+		log(`Review did not complete (${failed.stage}: ${failed.error}); nothing posted. Draft: ${join(dir, "review.md")}`);
+		return 1;
+	}
+
 	if (values.post && target.pr !== undefined) {
 		const payload = buildReviewPayload(output.result, output.diff);
 		const posted = await postPullRequestReview(target.repo, target.pr, payload);

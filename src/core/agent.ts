@@ -205,7 +205,9 @@ export async function runPiStage<S extends TSchema>(spec: StageSpec<S>, onEvent?
 			sessionManager: SessionManager.inMemory(cwd),
 			settingsManager: SettingsManager.inMemory({
 				compaction: { enabled: true },
-				retry: { enabled: true, maxRetries: 4 },
+				// Provider overload (e.g. Gemini 503 "high demand") can last minutes;
+				// back off (pi caps each delay at a minute) instead of giving up.
+				retry: { enabled: true, maxRetries: 8, baseDelayMs: 5000 },
 			}),
 		});
 		try {
@@ -227,7 +229,14 @@ export async function runPiStage<S extends TSchema>(spec: StageSpec<S>, onEvent?
 			for (const m of transcript as { role?: string; usage?: { reasoning?: number } }[])
 				if (m.role === "assistant") usage.thinking_tokens += m.usage?.reasoning ?? 0;
 			usage.cost_usd = listCost(model.cost, usage);
-			if (submit.result() === undefined) usage.error = "stage ended without a valid submit";
+			if (submit.result() === undefined) {
+				const lastError = (transcript as { role?: string; stopReason?: string; errorMessage?: string }[])
+					.filter((m) => m.role === "assistant" && m.stopReason === "error" && m.errorMessage)
+					.at(-1)?.errorMessage;
+				usage.error = lastError
+					? `stage ended without a valid submit; last model error: ${lastError.replace(/\s+/g, " ").slice(0, 300)}`
+					: "stage ended without a valid submit";
+			}
 		} finally {
 			session.dispose();
 		}
