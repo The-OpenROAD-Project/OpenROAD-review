@@ -1,0 +1,37 @@
+name: OpenROAD Review
+
+# Dogfood: review this repository's own pull requests on request. Comment
+# `/review` on a pull request (write access required). Auto-review is off.
+on:
+  issue_comment:
+    types: [created]
+
+permissions:
+  contents: read
+  pull-requests: write
+  checks: write
+  issues: write
+
+jobs:
+  review:
+    if: github.event.issue.pull_request && startsWith(github.event.comment.body, '/review')
+    concurrency:
+      group: openroad-review-${{ github.event.issue.number }}
+      cancel-in-progress: true
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      # The action itself comes from the default branch, never from the PR.
+      - name: Check out OpenROAD-review
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: _openroad-review
+          persist-credentials: false
+
+      - name: Review
+        uses: ./_openroad-review
+        with:
+          auto_review: false
+          app_id: ${{ vars.OPENROAD_REVIEW_APP_ID }}
+          private_key: ${{ secrets.OPENROAD_REVIEW_APP_PRIVATE_KEY }}
+          gemini_api_key: ${{ secrets.GEMINI_API_KEY }}
