@@ -1,6 +1,6 @@
 {
   "name": "openroad-review",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "description": "Solo-agent AI code reviewer that checks out the whole branch, reads your repository's own review docs and skills, and drafts or posts high-signal PR reviews.",
   "type": "module",
   "license": "Apache-2.0",
