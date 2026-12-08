@@ -82,6 +82,19 @@ async function ghPrView(repo: string, pr: number): Promise<GhPr> {
 	return JSON.parse(out) as GhPr;
 }
 
+/** The PR head and base branch tip when both are already in the clone. */
+async function localPrRefs(repoPath: string, info: GhPr): Promise<{ head: string; base: string } | undefined> {
+	if (!(await hasCommit(repoPath, info.headRefOid))) return undefined;
+	for (const ref of [`refs/remotes/origin/${info.baseRefName}`, `refs/heads/${info.baseRefName}`]) {
+		try {
+			return { head: info.headRefOid, base: await revParse(repoPath, ref) };
+		} catch {
+			// try the next candidate
+		}
+	}
+	return undefined;
+}
+
 export async function resolveTarget(
 	spec: TargetSpec,
 	ctx: { repoPath: string; repo: string; remoteUrl?: string; strictRepo?: boolean },
@@ -100,10 +113,19 @@ export async function resolveTarget(
 		const info = await ghPrView(repo, spec.pr);
 		const headRef = `refs/openroad-review/pr/${spec.pr}`;
 		const baseRef = `refs/openroad-review/base/${info.baseRefName}`;
-		await fetchFrom(repoPath, remoteUrl, [
-			`+refs/pull/${spec.pr}/head:${headRef}`,
-			`+refs/heads/${info.baseRefName}:${baseRef}`,
-		]);
+		try {
+			await fetchFrom(repoPath, remoteUrl, [
+				`+refs/pull/${spec.pr}/head:${headRef}`,
+				`+refs/heads/${info.baseRefName}:${baseRef}`,
+			]);
+		} catch (err) {
+			// A CI checkout of a private repository usually has no stored
+			// credentials, but it already holds the PR head and the base branch.
+			const local = await localPrRefs(repoPath, info);
+			if (!local) throw err;
+			await git(repoPath, ["update-ref", headRef, local.head]);
+			await git(repoPath, ["update-ref", baseRef, local.base]);
+		}
 		const head = await revParse(repoPath, headRef);
 		if (head !== info.headRefOid)
 			console.warn(`note: fetched head ${head.slice(0, 12)} differs from GitHub's ${info.headRefOid.slice(0, 12)}; reviewing the fetched one.`);
