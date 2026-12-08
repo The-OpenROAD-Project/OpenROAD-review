@@ -76,34 +76,49 @@ The default is `google/gemini-4-neon`. Any provider supported by
 | Claude | `ANTHROPIC_API_KEY` | `--model anthropic/claude-sonnet-4-5` |
 | OpenAI / Codex | `OPENAI_API_KEY` | `--model openai/gpt-5.3-codex` |
 
-## Run it on every pull request
+## Run it on pull requests
 
 ```yaml
 # .github/workflows/ai-review.yml
 on:
-  pull_request:
-    types: [opened, synchronize, ready_for_review]
+  pull_request_target:
+    types: [opened, reopened, ready_for_review]
+  issue_comment:
+    types: [created]
 
 permissions:
   contents: read
   pull-requests: write
+  checks: write
+  issues: write
 
 jobs:
   review:
-    if: ${{ !github.event.pull_request.draft }}
+    if: >-
+      github.event_name != 'issue_comment' ||
+      (github.event.issue.pull_request && startsWith(github.event.comment.body, '/review'))
+    concurrency:
+      group: openroad-review-${{ github.repository }}-${{ github.event.pull_request.number || github.event.issue.number }}
+      cancel-in-progress: true
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: refs/pull/${{ github.event.pull_request.number }}/head
-          fetch-depth: 0
       - uses: The-OpenROAD-Project/OpenROAD-review@main
         with:
+          auto_review: "true"
+          app_id: ${{ vars.OPENROAD_REVIEW_APP_ID }}
+          private_key: ${{ secrets.OPENROAD_REVIEW_APP_PRIVATE_KEY }}
           gemini_api_key: ${{ secrets.GEMINI_API_KEY }}
 ```
 
-Inputs, the reusable-workflow alternative, fork PRs and the CI security model
-are in [docs/ci.md](docs/ci.md).
+Write-access contributors trigger reviews automatically when opening a
+non-draft PR (toggled by `auto_review`) or on demand by commenting `/review`
+(including on drafts). The action checks out the PR read-only, adds comment
+reactions (`👀` → `🚀`/`😕`), updates a neutral `OpenROAD Review` check run,
+and minimizes earlier bot reviews as outdated.
+
+Full inputs, private-org examples, the reusable workflow, and the CI security
+model are in [docs/ci.md](docs/ci.md); GitHub App setup is in
+[docs/github-app.md](docs/github-app.md).
 
 ## Teaching it your repository
 
@@ -193,9 +208,10 @@ Format: [docs/benchmark-format.md](docs/benchmark-format.md). Engines:
 | `src/core/` | The reviewer (`review.ts`), the pi and agy engines, tools and CI guardrails (`tools.ts`), data contracts (`schema.ts`), prompts. |
 | `src/source/` | Target resolution, branch checkout, base-commit guidance discovery, GitHub review posting. |
 | `src/cli/` | Command line, configuration, Markdown rendering, run directories. |
+| `src/action/` | GitHub Action gate, finalize (check run, reactions, outdated review minimization), and minimal GitHub REST/GraphQL client. |
 | `src/bench/` | Benchmark runner and run comparison. |
 | `profiles/openroad/`, `bench/openroad/` | Example profile and benchmark for OpenROAD. |
-| `action.yml`, `.github/workflows/pr-review.yml` | GitHub Action and reusable workflow. |
+| `action.yml`, `.github/workflows/pr-review.yml`, `app-manifest.json` | GitHub Action, reusable workflow, and GitHub App manifest. |
 
 Design rationale: [docs/design.md](docs/design.md).
 

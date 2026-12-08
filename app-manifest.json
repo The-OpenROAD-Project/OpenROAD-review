@@ -1,0 +1,18 @@
+{
+  "name": "OpenROAD Review",
+  "url": "https://github.com/The-OpenROAD-Project/OpenROAD-review",
+  "description": "Solo-agent AI code reviewer that reads the full branch and posts non-blocking COMMENT reviews.",
+  "public": true,
+  "hook_attributes": {
+    "active": false
+  },
+  "redirect_url": "https://github.com/The-OpenROAD-Project/OpenROAD-review",
+  "default_permissions": {
+    "contents": "read",
+    "pull_requests": "write",
+    "checks": "write",
+    "issues": "write",
+    "metadata": "read"
+  },
+  "default_events": []
+}

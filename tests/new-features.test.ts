@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { isAllowedGitCommand } from "../src/core/agy-git.ts";
 import type { RunResult } from "../src/core/schema.ts";
 import { assertLocalExecAllowed, isCiEnvironment } from "../src/core/tools.ts";
-import { buildReviewPayload, parseDiffHeadLines } from "../src/source/github-post.ts";
+import { buildReviewPayload, parseDiffHeadLines, REVIEW_MARKER } from "../src/source/github-post.ts";
 import { discoverRepoContext, parseGitHubRepo } from "../src/source/repo-context.ts";
 import { RepoView } from "../src/source/repo-view.ts";
 import { Workspace } from "../src/source/workspace.ts";
@@ -164,6 +164,8 @@ describe("GitHub PR review payload (--post)", () => {
 		expect(payload.body).toContain("Findings outside the diff");
 		expect(payload.body).toContain("F2.");
 		expect(payload.body).toContain("Hygiene flags");
+		expect(payload.body).toContain(REVIEW_MARKER);
+		expect(payload.comments[0]!.body).toContain(REVIEW_MARKER);
 	});
 });
 
