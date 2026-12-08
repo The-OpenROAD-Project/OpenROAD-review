@@ -1,130 +1,213 @@
-# or-review
+# OpenROAD-review
 
-A generalized solo-agent AI code reviewer. Point it at a pull request, a commit,
-or a range in any git repository. It checks out the full branch, discovers the
-repository's own review documentation and skills, runs one focused reviewer
-agent, and writes a **draft** (`review.md` and `findings.json`) — or posts an
-inline `COMMENT` review to GitHub when `--post` is passed.
+[![CI](https://github.com/The-OpenROAD-Project/OpenROAD-review/actions/workflows/ci.yml/badge.svg)](https://github.com/The-OpenROAD-Project/OpenROAD-review/actions/workflows/ci.yml)
+[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+![Bun](https://img.shields.io/badge/runtime-Bun%201.4-black)
+
+An AI code reviewer that reads the whole branch, not just the diff. One focused
+agent checks out the change, follows callers and invariants through the full
+codebase, applies your repository's own review guidance, and reports only
+findings it can back with a concrete trigger and quoted code.
+
+Built by the OpenROAD Project for its own repositories; nothing in the engine is
+OpenROAD-specific. It works on any git repository, with any model you have an
+API key for.
 
 ```sh
-or-review 12345
-or-review https://github.com/org/repo/pull/12345
-or-review --range origin/main..my-branch
+openroad-review 12345                                  # a PR in the current repo
+openroad-review https://github.com/org/repo/pull/12345 # any GitHub PR
+openroad-review --range origin/main..my-branch         # a local branch, before you open the PR
 ```
+
+## Why
+
+On five OpenROAD pull requests that Gemini Code Assist had already reviewed,
+run against the same pre-fix commits with no configuration beyond the
+repository's own `AGENTS.md` and skills:
+
+| | Real bugs found | False positives | Precision |
+|---|---:|---:|---:|
+| **OpenROAD-review** (`google/gemini-4-neon`, thinking high) | **6** | **0** | **100%** |
+| Gemini Code Assist | 5 | 6 | 45% |
+
+OpenROAD-review found more real bugs on 4 of 5 PRs and tied on the fifth.
+Mean cost was $5.20 and 8 minutes per PR. Five PRs is a small sample; the
+bundled benchmark (`bench/openroad/`) measures recall on a larger set.
 
 ## How it works
 
-1. **Full branch checkout.** Locally, `or-review` creates a temporary detached
-   git worktree at `head` (cleaned up after the run), leaving your working tree
-   and branches untouched. In CI, pass `--checkout <dir>` to inspect an already
-   checked-out branch directly.
-2. **In-repo docs and skills (trusted from `base`).** Root guidance files
-   (`AGENTS.md`, `CLAUDE.md`, `REVIEW.md`, `.github/copilot-instructions.md`)
-   are inlined from the `base` commit, and agent skills
-   (`.agents/skills/*/SKILL.md`, `.claude/skills/*/SKILL.md`, `skills/*/SKILL.md`)
-   are exposed via `read_skill`. Reading from `base` prevents an untrusted PR
-   from injecting review instructions by editing `AGENTS.md` or skills.
-3. **One solo reviewer.** A single agent session inspects the diff and the full
-   checked-out codebase, checks callers/callees/invariants, and submits
-   verified findings with concrete triggers, consequences, and quoted code.
-4. **Optional `--profile` overlay.** Works zero-config on any repo. Pass
-   `--profile <name|dir>` (e.g. `--profile openroad`) to layer extra focus
-   briefs, module notes, and hygiene checks on top of in-repo docs.
+1. **Whole-branch checkout.** Locally it creates a temporary detached git
+   worktree at `head` and removes it afterwards; your working tree and branches
+   are untouched. In CI, `--checkout <dir>` points it at an existing checkout.
+2. **Your repository's guidance, from the base commit.** `AGENTS.md`,
+   `CLAUDE.md`, `REVIEW.md` and `.github/copilot-instructions.md` are added to
+   the prompt; skills in `.agents/skills/`, `.claude/skills/` and `skills/` are
+   available through `read_skill`. They are read from `base`, so a pull request
+   cannot rewrite its own review instructions.
+3. **One reviewer.** A single agent session reads the diff and the codebase,
+   checks the goal, the implementation and the execution flow, and submits
+   only findings it has verified against the code.
+4. **A draft by default.** It writes `review.md` and `findings.json`. With
+   `--post` it submits a GitHub `COMMENT` review with inline comments; it never
+   approves or requests changes.
 
-## Security & tool modes
-
-- **Default (`read-only`):** `read_file`, `grep`, `find_files`, `list_dir`,
-  `pr_diff`, `git_log`, `git_show`, `git_blame`, `read_skill`, and `submit`.
-  No shell, no file writes, no network. Safe for automated CI runs on untrusted PRs.
-- **Local opt-in (`--allow-exec`):** adds `run_command`, `write_file`, and
-  `edit_file` confined to the isolated branch checkout so a maintainer can let
-  the reviewer run targeted tests or small reproducers when static reading
-  cannot settle a question. Hard-blocked when `CI` or `GITHUB_ACTIONS` is set,
-  and prompted to avoid slow full builds or broad test suites.
-
-## Setup
+## Quick start
 
 Requires [Bun](https://bun.sh) 1.4+, `git`, the [GitHub CLI](https://cli.github.com)
-(`gh auth login` for PR numbers and `--post`), and an API key for your model
-provider.
+(`gh auth login`, for PR numbers and `--post`), and an API key.
 
 ```sh
-git clone git@github.com:The-OpenROAD-Project-private/or-review.git
-cd or-review
-bun install
-bun link
-or-review doctor
+git clone https://github.com/The-OpenROAD-Project/OpenROAD-review.git
+cd OpenROAD-review
+bun install && bun link
+export GEMINI_API_KEY=...
+openroad-review doctor
+cd /path/to/your/repo && openroad-review 12345
 ```
 
-### Models & providers
+### Models
 
-Default model is `google/gemini-4-neon` (uses `GEMINI_API_KEY`). Because
-`or-review` runs on [pi](https://github.com/earendil-works/pi), any supported
-provider works via API key:
+The default is `google/gemini-4-neon`. Any provider supported by
+[pi](https://github.com/earendil-works/pi) works with its API key:
 
-- **Gemini (default / CI):** `GEMINI_API_KEY`, e.g. `--model google/gemini-4-neon`
-- **Claude:** `ANTHROPIC_API_KEY`, e.g. `--model anthropic/claude-sonnet-4-5`
-- **OpenAI / Codex:** `OPENAI_API_KEY`, e.g. `--model openai/gpt-5.3-codex`
+| Provider | Key | Example |
+|---|---|---|
+| Gemini (default) | `GEMINI_API_KEY` | `--model google/gemini-4-neon` |
+| Claude | `ANTHROPIC_API_KEY` | `--model anthropic/claude-sonnet-4-5` |
+| OpenAI / Codex | `OPENAI_API_KEY` | `--model openai/gpt-5.3-codex` |
 
-### Configuration
+## Run it on every pull request
 
-Optional `~/.or-review/config.json`:
+```yaml
+# .github/workflows/ai-review.yml
+on:
+  pull_request:
+    types: [opened, synchronize, ready_for_review]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  review:
+    if: ${{ !github.event.pull_request.draft }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/pull/${{ github.event.pull_request.number }}/head
+          fetch-depth: 0
+      - uses: The-OpenROAD-Project/OpenROAD-review@main
+        with:
+          gemini_api_key: ${{ secrets.GEMINI_API_KEY }}
+```
+
+Inputs, the reusable-workflow alternative, fork PRs and the CI security model
+are in [docs/ci.md](docs/ci.md).
+
+## Teaching it your repository
+
+Write review guidance where every agent will find it, not in this tool:
+
+- **`AGENTS.md` / `CLAUDE.md` / `REVIEW.md`** at the repository root: what the
+  code does, its invariants, the mistakes reviewers keep catching, and what is
+  *not* a bug here. This is inlined into every review.
+- **Skills** (`.agents/skills/<name>/SKILL.md`, `.claude/skills/<name>/SKILL.md`
+  or `skills/<name>/SKILL.md`): longer procedures, such as a `review-pr` checklist
+  or the threading rules of one module. The reviewer sees each skill's name and
+  description and reads the ones that apply.
+
+Describe bug classes and code shapes ("a cache keyed by pointer outlives the
+object"), not individual past bugs. Guidance is read from the PR's base commit,
+so changes take effect after they merge.
+
+For knowledge you want to keep outside the target repository, a profile
+overlay adds focus briefs, module notes and a hygiene checklist:
+`--profile <name|dir>`. See [docs/profile-format.md](docs/profile-format.md);
+`profiles/openroad/` is the bundled example.
+
+## Tools and safety
+
+| Mode | Tools | Where |
+|---|---|---|
+| Default | `read_file`, `grep`, `find_files`, `list_dir`, `pr_diff`, `git_log`, `git_show`, `git_blame`, `read_skill`, `submit` | Everywhere. No shell, no writes, no network. |
+| `--allow-exec` | adds `run_command`, `write_file`, `edit_file`, confined to the temporary checkout | Local only. Refused when `CI` or `GITHUB_ACTIONS` is set. |
+
+With `--allow-exec` the reviewer is told to run something only when reading
+cannot settle a question, and to prefer a targeted test or a small reproducer
+over a full build. Use it on changes you trust: the PR's code can run on your
+machine.
+
+## Usage
+
+```sh
+openroad-review 12345                       # review a PR
+openroad-review --commit 4942ac1918         # review one commit
+openroad-review --range main..feature       # review a range
+openroad-review 12345 --model anthropic/claude-sonnet-4-5 --thinking medium
+openroad-review 12345 --allow-exec          # local: let it run targeted tests
+openroad-review 12345 --post                # post a COMMENT review with inline comments
+openroad-review 12345 --json                # findings.json on stdout
+openroad-review config                      # print the resolved configuration
+```
+
+Each run writes `~/.openroad-review/runs/<run>/` with `review.md` (the draft),
+`findings.json` (`RunResult`, see `src/core/schema.ts`) and `transcripts/`.
+
+Optional `~/.openroad-review/config.json`:
 
 ```json
 {
   "repo_path": "/path/to/repo",
   "profile": "openroad",
-  "engine": "pi",
-  "runs_dir": "/somewhere/else",
   "models": {
     "default": { "model": "google/gemini-4-neon", "thinking": "high" },
-    "stages": {
-      "judge": { "model": "google/gemini-3.8-flash", "thinking": "low" }
-    }
+    "stages": { "judge": { "model": "google/gemini-3.8-flash", "thinking": "low" } }
   }
 }
 ```
 
-When `repo_path` is omitted, `or-review` uses the current git repository.
-
-## Usage
-
-```sh
-or-review 12345                                     # PR in current/configured repo
-or-review https://github.com/org/repo/pull/12345    # any GitHub PR
-or-review --commit 4942ac1918                       # one commit
-or-review --range origin/main..my-branch            # local branch range
-or-review 12345 --allow-exec                        # local-only: enable shell + edit in isolated worktree
-or-review 12345 --checkout "$GITHUB_WORKSPACE" --post  # CI: use existing checkout and post PR review (see docs/ci.md)
-or-review 12345 --engine agy                        # benchmark against Antigravity CLI
-or-review 12345 --json                              # findings.json on stdout
-```
-
-Each run writes `~/.or-review/runs/.../`:
-- `review.md` — human-readable draft
-- `findings.json` — structured `RunResult` (`src/core/schema.ts`)
-- `transcripts/` — full agent session transcript
+`stages.judge` sets the model `bench` uses to grade findings.
+Environment overrides: `OPENROAD_REVIEW_HOME`, `OPENROAD_REVIEW_MODEL`,
+`OPENROAD_REVIEW_REPO_PATH`.
 
 ## Benchmark
 
+`bench/openroad/` holds real OpenROAD bugs, each with the commit that
+introduced it and the commit that fixed it. `bench` reviews every introducing
+commit and reports how many bugs the review caught.
+
 ```sh
-or-review bench --profile openroad --only case-a,case-b
-or-review bench --profile openroad --engine agy --only case-a,case-b
-or-review bench-compare ~/.or-review/bench/<run1> ~/.or-review/bench/<run2>
+openroad-review bench --profile openroad --only case-a,case-b
+openroad-review bench --profile openroad --engine agy   # same cases on the Antigravity CLI
+openroad-review bench-compare ~/.openroad-review/bench/<run1> ~/.openroad-review/bench/<run2>
 ```
+
+Format: [docs/benchmark-format.md](docs/benchmark-format.md). Engines:
+[docs/modes.md](docs/modes.md).
 
 ## Layout
 
 | Path | What |
 |---|---|
-| `src/core/` | Solo reviewer (`review.ts`), `pi` & `agy` engines (`agent.ts`, `agy.ts`), tool definitions & CI guardrails (`tools.ts`), data contracts (`schema.ts`), universal prompts (`prompts/`). |
-| `src/source/` | Git target resolution (`target.ts`), branch checkout workspace (`workspace.ts`), trusted base doc/skill discovery (`repo-context.ts`), git object view (`repo-view.ts`), GitHub PR review posting (`github-post.ts`). |
-| `src/cli/` | CLI entrypoint (`main.ts`), config (`config.ts`), markdown renderer (`render.ts`), run artifacts (`runs.ts`). |
-| `src/bench/` | Benchmark runner (`bench.ts`) and run comparison (`compare.ts`). |
-| `profiles/openroad/` | Optional OpenROAD profile overlay for benchmarking. |
+| `src/core/` | The reviewer (`review.ts`), the pi and agy engines, tools and CI guardrails (`tools.ts`), data contracts (`schema.ts`), prompts. |
+| `src/source/` | Target resolution, branch checkout, base-commit guidance discovery, GitHub review posting. |
+| `src/cli/` | Command line, configuration, Markdown rendering, run directories. |
+| `src/bench/` | Benchmark runner and run comparison. |
+| `profiles/openroad/`, `bench/openroad/` | Example profile and benchmark for OpenROAD. |
+| `action.yml`, `.github/workflows/pr-review.yml` | GitHub Action and reusable workflow. |
 
-## Develop
+Design rationale: [docs/design.md](docs/design.md).
+
+## Contributing
 
 ```sh
-bun run check      # tsc + bun test (runs on a scripted fake model, no API key)
+bun run check   # tsc + bun test; the review test runs on a scripted fake model, no API key needed
 ```
+
+Read [AGENTS.md](AGENTS.md) first. Prompt and profile changes are judged by
+`openroad-review bench` before and after, at the same model.
+
+## License
+
+Apache-2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE).

@@ -25,9 +25,9 @@ describe("Workspace", () => {
 
 			// Local write/edit/exec inside isolated checkout work, without touching original repo.
 			expect(ws.writeFile("tmp_repro.txt", "hello world\n")).toContain("Wrote tmp_repro.txt");
-			expect(ws.editFile("tmp_repro.txt", "world", "or-review")).toBe("Edited tmp_repro.txt.");
+			expect(ws.editFile("tmp_repro.txt", "world", "openroad-review")).toBe("Edited tmp_repro.txt.");
 			const cmdOut = await ws.runCommand("cat tmp_repro.txt");
-			expect(cmdOut).toContain("hello or-review");
+			expect(cmdOut).toContain("hello openroad-review");
 			expect(existsSync(join(repo.dir, "tmp_repro.txt"))).toBe(false);
 
 			// Path traversal is rejected.

@@ -49,7 +49,7 @@ export class Workspace {
 			if (!existsSync(abs)) throw new Error(`checkout directory does not exist: ${abs}`);
 			return new Workspace(opts.repoPath, abs, opts.base, opts.head, false);
 		}
-		const tempRoot = mkdtempSync(join(tmpdir(), "or-review-wt-"));
+		const tempRoot = mkdtempSync(join(tmpdir(), "openroad-review-wt-"));
 		const workDir = join(tempRoot, "head");
 		try {
 			await git(opts.repoPath, ["worktree", "add", "--quiet", "--detach", workDir, opts.head]);

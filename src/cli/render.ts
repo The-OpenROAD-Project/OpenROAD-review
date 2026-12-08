@@ -64,7 +64,7 @@ export function renderMarkdown(r: RunResult): string {
 	const metaLines = [
 		`- **Areas:** ${areas(t.files).join(", ") || "none"}`,
 		`- **Change:** ${t.files.length} files, +${t.additions} −${t.deletions}, \`${t.base.slice(0, 12)}..${t.head.slice(0, 12)}\`${t.url ? ` ([PR](${t.url}))` : ""}`,
-		`- **Run:** engine ${r.engine} (${r.tools_mode})${r.profile ? `, profile ${r.profile}` : ""}@${r.profile_fingerprint}, or-review ${r.tool_version}, ${r.totals.seconds}s, ${r.totals.input_tokens.toLocaleString("en")} in / ${r.totals.output_tokens.toLocaleString("en")} out tokens, $${r.totals.cost_usd.toFixed(2)}`,
+		`- **Run:** engine ${r.engine} (${r.tools_mode})${r.profile ? `, profile ${r.profile}` : ""}@${r.profile_fingerprint}, openroad-review ${r.tool_version}, ${r.totals.seconds}s, ${r.totals.input_tokens.toLocaleString("en")} in / ${r.totals.output_tokens.toLocaleString("en")} out tokens, $${r.totals.cost_usd.toFixed(2)}`,
 	];
 	if (r.discovered_docs.length) metaLines.push(`- **Repo docs:** ${r.discovered_docs.join(", ")}`);
 	if (r.discovered_skills.length) metaLines.push(`- **Repo skills:** ${r.discovered_skills.join(", ")}`);
@@ -72,7 +72,7 @@ export function renderMarkdown(r: RunResult): string {
 	const out: string[] = [
 		`# ${heading.trim()}`,
 		"",
-		"> Draft by or-review. Every item is a claim to check before posting.",
+		"> Draft by openroad-review. Every item is a claim to check before posting.",
 		"",
 		...metaLines,
 		"",

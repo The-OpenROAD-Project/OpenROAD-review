@@ -1,5 +1,5 @@
 /**
- * `or-review bench-compare <dir> <dir> …`: puts benchmark runs side by side:
+ * `openroad-review bench-compare <dir> <dir> …`: puts benchmark runs side by side:
  * recall, findings, tokens, tool calls by tool, time and list-price cost, per
  * run and per case. Runs are typically the same cases in different modes
  * (pipeline, solo) or at different models. Older runs may come from the agy engine.

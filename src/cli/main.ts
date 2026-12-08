@@ -1,11 +1,11 @@
 #!/usr/bin/env bun
-/** The `or-review` command. */
+/** The `openroad-review` command. */
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { runBench } from "../bench/bench.ts";
 import { compareRuns } from "../bench/compare.ts";
-import { OR_REVIEW_HOME, resolveModel } from "../core/agent.ts";
+import { OPENROAD_REVIEW_HOME, resolveModel } from "../core/agent.ts";
 import { loadProfile, type Profile } from "../core/profile.ts";
 import { review, TOOL_VERSION } from "../core/review.ts";
 import { assertLocalExecAllowed } from "../core/tools.ts";
@@ -17,24 +17,24 @@ import { CONFIG_PATH, loadConfig, profileDir, REPO_ROOT } from "./config.ts";
 import { renderSummary } from "./render.ts";
 import { runDirFor, writeRun } from "./runs.ts";
 
-const HELP = `or-review ${TOOL_VERSION}: generalized solo-agent AI code reviewer. Writes a draft by default; posts to GitHub only with --post.
+const HELP = `openroad-review ${TOOL_VERSION}: generalized solo-agent AI code reviewer. Writes a draft by default; posts to GitHub only with --post.
 
 Usage:
-  or-review <pr-number | pr-url>       review a pull request
-  or-review --commit <sha>             review one commit
-  or-review --range <base>..<head>     review a range (e.g. origin/main..my-branch)
-  or-review bench [--only id,id]       run the benchmark and report recall
-                  [--resume <run-dir>] continue an interrupted run in its directory
-  or-review bench-compare <dir>...     compare benchmark runs: recall, tokens, tools, time, cost
-  or-review doctor                     check the setup
-  or-review config                     print the resolved configuration
+  openroad-review <pr-number | pr-url>       review a pull request
+  openroad-review --commit <sha>             review one commit
+  openroad-review --range <base>..<head>     review a range (e.g. origin/main..my-branch)
+  openroad-review bench [--only id,id]       run the benchmark and report recall
+                             [--resume <run-dir>] continue an interrupted run in its directory
+  openroad-review bench-compare <dir>...     compare benchmark runs: recall, tokens, tools, time, cost
+  openroad-review doctor                     check the setup
+  openroad-review config                     print the resolved configuration
 
 Options:
-  --repo-path <dir>    local git clone (default: current git repo, OR_REVIEW_REPO_PATH, or config)
+  --repo-path <dir>    local git clone (default: current git repo, OPENROAD_REVIEW_REPO_PATH, or config)
   --checkout <dir>     existing branch checkout to inspect directly (e.g. in CI)
   --profile <name|dir> optional profile overlay (default: none; uses in-repo docs & skills)
   --engine pi|agy      agent harness (default pi; agy kept for benchmarking)
-  --model <p/id>       model for review, e.g. google/gemini-4-neon (or OR_REVIEW_MODEL)
+  --model <p/id>       model for review, e.g. google/gemini-4-neon (or OPENROAD_REVIEW_MODEL)
   --thinking <level>   thinking level: off, low, medium, high (default high)
   --allow-exec         local-only: enable shell & file edit tools in isolated checkout (blocked in CI)
   --trust-head-docs    load in-repo docs/skills from head instead of base (local dev only)
@@ -155,7 +155,7 @@ async function main(argv: string[]): Promise<number> {
 		const dirs = positionals.slice(1);
 		if (dirs.length === 0) die("bench-compare needs one or more benchmark run directories");
 		const md = compareRuns(dirs);
-		const outDir = join(OR_REVIEW_HOME, "bench");
+		const outDir = join(OPENROAD_REVIEW_HOME, "bench");
 		mkdirSync(outDir, { recursive: true });
 		const out = join(outDir, `compare-${new Date().toISOString().replace(/[-:]/g, "").replace(/\..*$/, "")}.md`);
 		writeFileSync(out, md);
@@ -164,7 +164,7 @@ async function main(argv: string[]): Promise<number> {
 		return 0;
 	}
 	if (command === "config") {
-		console.log(JSON.stringify({ config_file: CONFIG_PATH, home: OR_REVIEW_HOME, ...cfg }, null, 2));
+		console.log(JSON.stringify({ config_file: CONFIG_PATH, home: OPENROAD_REVIEW_HOME, ...cfg }, null, 2));
 		return 0;
 	}
 
@@ -188,7 +188,7 @@ async function main(argv: string[]): Promise<number> {
 			profile,
 			models: cfg.models,
 			engine: cfg.engine,
-			outRoot: join(OR_REVIEW_HOME, "bench"),
+			outRoot: join(OPENROAD_REVIEW_HOME, "bench"),
 			log,
 		});
 		const scored = results.filter((r) => !r.error);

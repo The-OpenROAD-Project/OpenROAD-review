@@ -1,5 +1,5 @@
 /**
- * `or-review bench`: review every benchmark case's introducing commit, ask a
+ * `openroad-review bench`: review every benchmark case's introducing commit, ask a
  * judge whether any finding is the known bug, and report recall overall, per
  * lane and per confidence, with the tokens, tool calls, time and cost each
  * review took. Findings also go to labels.csv, where a person marks each one

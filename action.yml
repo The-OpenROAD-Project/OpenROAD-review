@@ -1,0 +1,108 @@
+name: OpenROAD-review
+description: >-
+  Solo-agent AI code review of a pull request. Reads the whole checked-out
+  branch plus the repository's own review docs and skills (from the base
+  commit), then posts a non-blocking COMMENT review with inline findings.
+author: The OpenROAD Project
+branding:
+  icon: eye
+  color: blue
+
+inputs:
+  pr_number:
+    description: Pull request number to review. Defaults to the triggering pull request.
+    required: false
+    default: ${{ github.event.pull_request.number }}
+  checkout_path:
+    description: >-
+      Path to the checked-out PR branch, relative to GITHUB_WORKSPACE. Check it
+      out with fetch-depth 0 so the base commit is available.
+    required: false
+    default: .
+  model:
+    description: Model reference as provider/model-id.
+    required: false
+    default: google/gemini-4-neon
+  thinking:
+    description: Thinking level (off, low, medium, high).
+    required: false
+    default: high
+  profile:
+    description: Optional profile name or path. Empty means zero-config (in-repo docs and skills only).
+    required: false
+    default: ""
+  post:
+    description: Post findings as a PR COMMENT review with inline comments. Set to "false" for a dry run.
+    required: false
+    default: "true"
+  github_token:
+    description: Token used to read the PR and post the review. Needs pull-requests write.
+    required: false
+    default: ${{ github.token }}
+  gemini_api_key:
+    description: API key for google/* models.
+    required: false
+    default: ""
+  anthropic_api_key:
+    description: API key for anthropic/* models.
+    required: false
+    default: ""
+  openai_api_key:
+    description: API key for openai/* models.
+    required: false
+    default: ""
+
+outputs:
+  review_dir:
+    description: Directory holding review.md and findings.json for this run.
+    value: ${{ steps.review.outputs.review_dir }}
+
+runs:
+  using: composite
+  steps:
+    - name: Set up Bun
+      uses: oven-sh/setup-bun@v2
+      with:
+        bun-version: "1.4.4"
+
+    - name: Install OpenROAD-review dependencies
+      shell: bash
+      working-directory: ${{ github.action_path }}
+      run: bun install --frozen-lockfile --production
+
+    - name: Run OpenROAD-review
+      id: review
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github_token }}
+        GEMINI_API_KEY: ${{ inputs.gemini_api_key }}
+        ANTHROPIC_API_KEY: ${{ inputs.anthropic_api_key }}
+        OPENAI_API_KEY: ${{ inputs.openai_api_key }}
+        OPENROAD_REVIEW_HOME: ${{ runner.temp }}/openroad-review
+        ACTION_PATH: ${{ github.action_path }}
+        INPUT_PR_NUMBER: ${{ inputs.pr_number }}
+        INPUT_CHECKOUT_PATH: ${{ inputs.checkout_path }}
+        INPUT_MODEL: ${{ inputs.model }}
+        INPUT_THINKING: ${{ inputs.thinking }}
+        INPUT_PROFILE: ${{ inputs.profile }}
+        INPUT_POST: ${{ inputs.post }}
+      run: |
+        set -euo pipefail
+        if [ -z "${INPUT_PR_NUMBER}" ]; then
+          echo "::error::pr_number is required outside pull_request events"
+          exit 1
+        fi
+        args=(
+          "${INPUT_PR_NUMBER}"
+          "--checkout" "${GITHUB_WORKSPACE}/${INPUT_CHECKOUT_PATH}"
+          "--model" "${INPUT_MODEL}"
+          "--thinking" "${INPUT_THINKING}"
+        )
+        if [ -n "${INPUT_PROFILE}" ]; then
+          args+=("--profile" "${INPUT_PROFILE}")
+        fi
+        if [ "${INPUT_POST}" = "true" ]; then
+          args+=("--post")
+        fi
+        bun "${ACTION_PATH}/src/cli/main.ts" "${args[@]}"
+        echo "review_dir=${OPENROAD_REVIEW_HOME}/runs" >> "${GITHUB_OUTPUT}"

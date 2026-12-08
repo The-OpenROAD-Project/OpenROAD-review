@@ -168,7 +168,7 @@ export function parseGitHubRepo(remoteUrl: string): string | undefined {
 
 /**
  * Infers `{ repo, remoteUrl }` from a local git clone (`upstream` preferred over `origin`),
- * so `or-review` works on any repository without a profile.
+ * so `openroad-review` works on any repository without a profile.
  */
 export async function detectRepoFromGit(repoPath: string): Promise<{ repo: string; remoteUrl?: string }> {
 	for (const remote of ["upstream", "origin"]) {

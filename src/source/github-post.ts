@@ -158,7 +158,7 @@ export function buildReviewPayload(result: RunResult, diff: string): PullRequest
 
 	summaryParts.push(
 		"",
-		`<sub>or-review ${result.tool_version} (${result.engine}, ${result.tools_mode}${result.profile ? `, profile ${result.profile}` : ""})</sub>`,
+		`<sub>openroad-review ${result.tool_version} (${result.engine}, ${result.tools_mode}${result.profile ? `, profile ${result.profile}` : ""})</sub>`,
 	);
 
 	return {

@@ -1,15 +1,15 @@
 /**
- * User configuration: `~/.or-review/config.json`, overridden by environment
+ * User configuration: `~/.openroad-review/config.json`, overridden by environment
  * variables, overridden by flags.
  */
 import { existsSync, readFileSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 import type { ModelChoice } from "../core/agent.ts";
-import { OR_REVIEW_HOME } from "../core/agent.ts";
+import { OPENROAD_REVIEW_HOME } from "../core/agent.ts";
 import type { ModelConfig } from "../core/review.ts";
 import type { EngineName } from "../core/schema.ts";
 
-export const CONFIG_PATH = join(OR_REVIEW_HOME, "config.json");
+export const CONFIG_PATH = join(OPENROAD_REVIEW_HOME, "config.json");
 export const REPO_ROOT = resolve(import.meta.dir, "../..");
 
 export const DEFAULT_MODEL: ModelChoice = { model: "google/gemini-4-neon", thinking: "high" };
@@ -42,7 +42,7 @@ export function loadConfig(flags: {
 	thinking?: string;
 }): Config {
 	const file: FileConfig = existsSync(CONFIG_PATH) ? JSON.parse(readFileSync(CONFIG_PATH, "utf8")) : {};
-	const envModel = process.env.OR_REVIEW_MODEL;
+	const envModel = process.env.OPENROAD_REVIEW_MODEL;
 	const overrideModel = flags.model ?? envModel;
 	let def = choice(DEFAULT_MODEL, file.models?.default);
 	if (overrideModel) def = { ...def, model: overrideModel };
@@ -63,11 +63,11 @@ export function loadConfig(flags: {
 		throw new Error(`--engine must be pi or agy, got ${rawEngine}`);
 	}
 	return {
-		repoPath: flags.repoPath ?? process.env.OR_REVIEW_REPO_PATH ?? file.repo_path,
+		repoPath: flags.repoPath ?? process.env.OPENROAD_REVIEW_REPO_PATH ?? file.repo_path,
 		profile: flags.profile ?? file.profile,
 		engine: rawEngine,
 		models: { default: def, stages },
-		runsDir: file.runs_dir ?? join(OR_REVIEW_HOME, "runs"),
+		runsDir: file.runs_dir ?? join(OPENROAD_REVIEW_HOME, "runs"),
 	};
 }
 

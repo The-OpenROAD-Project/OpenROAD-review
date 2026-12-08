@@ -167,7 +167,7 @@ export class AgyEngine implements Engine {
 	 */
 	static async create(repoPath: string, base: string, head: string, existingHeadDir?: string): Promise<AgyEngine> {
 		if (!process.env.GEMINI_API_KEY) throw new Error("--engine agy runs on the Gemini API key: set GEMINI_API_KEY");
-		const root = mkdtempSync(join(tmpdir(), "or-review-agy-"));
+		const root = mkdtempSync(join(tmpdir(), "openroad-review-agy-"));
 		const headDir = existingHeadDir ?? join(root, "head");
 		const baseDir = join(root, "base");
 		const taskDir = join(root, "task");
