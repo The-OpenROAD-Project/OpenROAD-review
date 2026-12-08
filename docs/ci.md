@@ -1,12 +1,14 @@
 # Automated PR reviews in GitHub Actions
 
-`or-review` ships a reusable workflow at `.github/workflows/pr-review.yml`. Any
-repository can call it to run read-only solo AI reviews on pull requests and
-post inline `COMMENT` reviews.
+OpenROAD-review runs in CI two ways. Both run the same read-only reviewer and
+post a non-blocking `COMMENT` review with inline findings.
 
-## Basic caller workflow (same-repo PRs)
+| Option | Use when |
+|---|---|
+| **Composite action** (`uses: The-OpenROAD-Project/OpenROAD-review@main`) | You want one step inside your own job and control checkout yourself. |
+| **Reusable workflow** (`.github/workflows/pr-review.yml`) | You want a whole job (checkout, concurrency, artifacts) from one `uses:` line. |
 
-Add `.github/workflows/ai-review.yml` in the target repository:
+## Composite action
 
 ```yaml
 name: AI Code Review
@@ -22,25 +24,63 @@ permissions:
 jobs:
   review:
     if: ${{ !github.event.pull_request.draft }}
-    uses: The-OpenROAD-Project-private/or-review/.github/workflows/pr-review.yml@main
-    with:
-      pr_number: ${{ github.event.pull_request.number }}
-      model: google/gemini-4-neon
-      thinking: high
-      post: true
-    secrets:
-      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-      OR_REVIEW_REPO_TOKEN: ${{ secrets.OR_REVIEW_REPO_TOKEN }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/pull/${{ github.event.pull_request.number }}/head
+          fetch-depth: 0
+      - uses: The-OpenROAD-Project/OpenROAD-review@main
+        with:
+          gemini_api_key: ${{ secrets.GEMINI_API_KEY }}
 ```
 
-For dry-run rollouts (inspecting `review.md` and `findings.json` in workflow
-artifacts without posting to the PR), set `post: false`.
+| Input | Default | Meaning |
+|---|---|---|
+| `pr_number` | triggering PR | PR to review. |
+| `checkout_path` | `.` | Where the PR branch is checked out (needs `fetch-depth: 0`). |
+| `model` | `google/gemini-4-neon` | `provider/model-id`. |
+| `thinking` | `high` | `off`, `low`, `medium`, `high`. |
+| `profile` | empty | Optional profile overlay; empty means in-repo docs and skills only. |
+| `post` | `true` | `false` runs a dry run that only writes `review.md` and `findings.json`. |
+| `github_token` | `github.token` | Reads the PR and posts the review. |
+| `gemini_api_key` / `anthropic_api_key` / `openai_api_key` | empty | Key for the chosen provider. |
+
+Output `review_dir` holds the run directories with `review.md` and `findings.json`.
+
+## Reusable workflow
+
+```yaml
+jobs:
+  review:
+    if: ${{ !github.event.pull_request.draft }}
+    uses: The-OpenROAD-Project/OpenROAD-review/.github/workflows/pr-review.yml@main
+    with:
+      pr_number: ${{ github.event.pull_request.number }}
+    secrets:
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+```
+
+Inputs: `pr_number` (required), `model`, `thinking`, `profile`, `post` (same
+defaults as the action), plus `tool_repo` / `tool_ref` to pin a fork or a tag
+of OpenROAD-review. Secrets: `GEMINI_API_KEY`, `ANTHROPIC_API_KEY`,
+`OPENAI_API_KEY`, and `OPENROAD_REVIEW_TOKEN` (read access to the tool repo
+while it is private). The workflow uploads `review.md` and `findings.json` as
+an artifact and cancels a stale run when the PR is pushed again.
+
+## While the repository is private
+
+GitHub lets other repositories use a private repository's actions and reusable
+workflows only when it is shared: in OpenROAD-review's **Settings → Actions →
+General → Access**, choose "Accessible from repositories in the
+'The-OpenROAD-Project' organization". Callers outside the organization need the
+repository to be public.
 
 ## Fork PRs (`pull_request_target`)
 
 GitHub withholds secrets on `pull_request` events from forks. To review fork
-PRs, use `pull_request_target` with a maintainer gate (such as a label or
-trusted author association) so spam PRs cannot burn API credits:
+PRs, use `pull_request_target` with a maintainer gate (a label or a trusted
+author association) so spam PRs cannot spend API credit:
 
 ```yaml
 on:
@@ -50,23 +90,22 @@ on:
 jobs:
   review:
     if: github.event.label.name == 'ai-review'
-    uses: The-OpenROAD-Project-private/or-review/.github/workflows/pr-review.yml@main
+    uses: The-OpenROAD-Project/OpenROAD-review/.github/workflows/pr-review.yml@main
     with:
       pr_number: ${{ github.event.pull_request.number }}
     secrets:
       GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-      OR_REVIEW_REPO_TOKEN: ${{ secrets.OR_REVIEW_REPO_TOKEN }}
 ```
 
-### Security model in CI
+## Security model in CI
 
-- **Read-only tools only:** `or-review` never enables shell execution or file
+- **Read-only tools only:** the reviewer never gets shell execution or file
   writes in CI (`--allow-exec` is hard-blocked whenever `CI` or
   `GITHUB_ACTIONS` is set).
-- **No untrusted code execution:** the workflow only installs dependencies
-  inside `_or-review` (the trusted tool repository), never inside `_target`.
+- **No untrusted code execution:** dependencies are installed only for
+  OpenROAD-review itself, never for the PR checkout.
 - **Trusted base instructions:** in-repo `AGENTS.md`, `CLAUDE.md`, `REVIEW.md`,
-  and `.agents/skills/*` are read from the `base` commit, so a fork PR cannot
-  inject review instructions by editing them on `head`.
+  and `.agents/skills/*` are read from the `base` commit, so a PR cannot inject
+  review instructions by editing them on `head`.
 - **Non-blocking comments:** `--post` always submits `event: "COMMENT"`, never
   `APPROVE` or `REQUEST_CHANGES`.

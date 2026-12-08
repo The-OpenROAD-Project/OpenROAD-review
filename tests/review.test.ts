@@ -31,7 +31,7 @@ beforeAll(async () => {
 	const repo = await makeRepo();
 	repoDir = repo.dir;
 	target = await resolveTarget({ kind: "commit", rev: repo.head }, { repoPath: repo.dir, repo: "example/repo" });
-	const piDir = mkdtempSync(join(tmpdir(), "or-review-pi-"));
+	const piDir = mkdtempSync(join(tmpdir(), "openroad-review-pi-"));
 	const rt = await ModelRuntime.create({ authPath: join(piDir, "auth.json"), modelsPath: null, refreshOnCreate: false });
 	const faux = fauxProvider({ provider: "faux", models: [{ id: "scripted" }] });
 	rt.registerNativeProvider(faux.provider);

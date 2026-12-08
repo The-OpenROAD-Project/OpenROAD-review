@@ -17,7 +17,7 @@ async function commit(dir: string, files: Record<string, string>, message: strin
 
 /** A two-commit repo: base adds Resizer.cc, AGENTS.md, and a review skill; head edits Resizer.cc and tries to poison AGENTS.md. */
 export async function makeRepo(): Promise<{ dir: string; base: string; head: string }> {
-	const dir = mkdtempSync(join(tmpdir(), "or-review-test-"));
+	const dir = mkdtempSync(join(tmpdir(), "openroad-review-test-"));
 	await git(dir, ["init", "-q", "-b", "master"]);
 	const base = await commit(
 		dir,

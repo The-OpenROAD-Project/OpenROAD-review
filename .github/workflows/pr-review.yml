@@ -1,4 +1,4 @@
-name: Reusable AI PR Review
+name: OpenROAD-review (reusable)
 
 on:
   workflow_call:
@@ -27,13 +27,13 @@ on:
         required: false
         type: boolean
         default: true
-      or_review_repo:
-        description: Repository containing or-review
+      tool_repo:
+        description: Repository containing OpenROAD-review
         required: false
         type: string
-        default: The-OpenROAD-Project-private/or-review
-      or_review_ref:
-        description: Git ref (branch, tag, or SHA) of or-review to run
+        default: The-OpenROAD-Project/OpenROAD-review
+      tool_ref:
+        description: Git ref (branch, tag, or SHA) of OpenROAD-review to run
         required: false
         type: string
         default: main
@@ -44,8 +44,8 @@ on:
         required: false
       OPENAI_API_KEY:
         required: false
-      OR_REVIEW_REPO_TOKEN:
-        description: Token with read access to or_review_repo if it is private
+      OPENROAD_REVIEW_TOKEN:
+        description: Token with read access to tool_repo while it is private
         required: false
 
 permissions:
@@ -53,7 +53,7 @@ permissions:
   pull-requests: write
 
 concurrency:
-  group: or-review-${{ github.repository }}-${{ inputs.pr_number }}
+  group: openroad-review-${{ github.repository }}-${{ inputs.pr_number }}
   cancel-in-progress: true
 
 jobs:
@@ -61,13 +61,13 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - name: Check out or-review
+      - name: Check out OpenROAD-review
         uses: actions/checkout@v4
         with:
-          repository: ${{ inputs.or_review_repo }}
-          ref: ${{ inputs.or_review_ref }}
-          token: ${{ secrets.OR_REVIEW_REPO_TOKEN || github.token }}
-          path: _or-review
+          repository: ${{ inputs.tool_repo }}
+          ref: ${{ inputs.tool_ref }}
+          token: ${{ secrets.OPENROAD_REVIEW_TOKEN || github.token }}
+          path: _openroad-review
 
       - name: Check out target PR branch
         uses: actions/checkout@v4
@@ -76,49 +76,25 @@ jobs:
           fetch-depth: 0
           path: _target
 
-      - name: Set up Bun
-        uses: oven-sh/setup-bun@v2
+      - name: Review
+        uses: ./_openroad-review
         with:
-          bun-version: "1.4.4"
-
-      - name: Install or-review dependencies
-        working-directory: _or-review
-        run: bun install --frozen-lockfile
-
-      - name: Run or-review
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-          OR_REVIEW_HOME: ${{ runner.temp }}/or-review
-          INPUT_PR_NUMBER: ${{ inputs.pr_number }}
-          INPUT_MODEL: ${{ inputs.model }}
-          INPUT_THINKING: ${{ inputs.thinking }}
-          INPUT_PROFILE: ${{ inputs.profile }}
-          INPUT_POST: ${{ inputs.post }}
-        run: |
-          set -euo pipefail
-          args=(
-            "${INPUT_PR_NUMBER}"
-            "--checkout" "${GITHUB_WORKSPACE}/_target"
-            "--model" "${INPUT_MODEL}"
-            "--thinking" "${INPUT_THINKING}"
-          )
-          if [ -n "${INPUT_PROFILE}" ]; then
-            args+=("--profile" "${INPUT_PROFILE}")
-          fi
-          if [ "${INPUT_POST}" = "true" ]; then
-            args+=("--post")
-          fi
-          bun "${GITHUB_WORKSPACE}/_or-review/src/cli/main.ts" "${args[@]}"
+          pr_number: ${{ inputs.pr_number }}
+          checkout_path: _target
+          model: ${{ inputs.model }}
+          thinking: ${{ inputs.thinking }}
+          profile: ${{ inputs.profile }}
+          post: ${{ inputs.post }}
+          gemini_api_key: ${{ secrets.GEMINI_API_KEY }}
+          anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
+          openai_api_key: ${{ secrets.OPENAI_API_KEY }}
 
       - name: Upload review draft artifacts
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: or-review-pr-${{ inputs.pr_number }}
+          name: openroad-review-pr-${{ inputs.pr_number }}
           path: |
-            ${{ runner.temp }}/or-review/runs/**/review.md
-            ${{ runner.temp }}/or-review/runs/**/findings.json
+            ${{ runner.temp }}/openroad-review/runs/**/review.md
+            ${{ runner.temp }}/openroad-review/runs/**/findings.json
           if-no-files-found: ignore

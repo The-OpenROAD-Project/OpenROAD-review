@@ -1,7 +1,7 @@
 # Benchmark format
 
 A benchmark is a list of real bugs: the commit that introduced each one and the
-commit that later fixed it. `or-review bench` reviews every introducing commit
+commit that later fixed it. `openroad-review bench` reviews every introducing commit
 with the profile under test and asks a judge model whether any finding is the
 known bug. The share of cases hit is the recall; precision is measured
 separately, by hand-labelling a sample of findings.

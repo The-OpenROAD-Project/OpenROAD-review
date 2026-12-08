@@ -64,14 +64,15 @@ export interface Engine {
 	dispose(): Promise<void>;
 }
 
-export const OR_REVIEW_HOME = process.env.OR_REVIEW_HOME ?? join(homedir(), ".or-review");
+export const OPENROAD_REVIEW_HOME =
+	process.env.OPENROAD_REVIEW_HOME ?? join(homedir(), ".openroad-review");
 
 let runtime: Promise<ModelRuntime> | undefined;
 
 /** One model runtime per process, isolated from the user's own pi config. */
 export function modelRuntime(): Promise<ModelRuntime> {
 	runtime ??= (async () => {
-		const piDir = join(OR_REVIEW_HOME, "pi");
+		const piDir = join(OPENROAD_REVIEW_HOME, "pi");
 		// The bundled catalog lags new models (gemini-4-neon is only in the online one), so refresh it.
 		const rt = await ModelRuntime.create({
 			authPath: join(piDir, "auth.json"),
@@ -191,10 +192,10 @@ export async function runPiStage<S extends TSchema>(spec: StageSpec<S>, onEvent?
 	onEvent?.({ type: "start", stage: spec.name });
 	try {
 		const { rt, model } = await resolveModel(spec.model.model);
-		const cwd = spec.cwd ?? join(OR_REVIEW_HOME, "work");
+		const cwd = spec.cwd ?? join(OPENROAD_REVIEW_HOME, "work");
 		const { session } = await createAgentSession({
 			cwd,
-			agentDir: join(OR_REVIEW_HOME, "pi"),
+			agentDir: join(OPENROAD_REVIEW_HOME, "pi"),
 			model,
 			thinkingLevel: spec.model.thinking,
 			modelRuntime: rt,

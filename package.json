@@ -1,15 +1,27 @@
 {
-  "name": "or-review",
+  "name": "openroad-review",
   "version": "0.1.0",
-  "description": "Multi-agent AI code review for OpenROAD changes. Writes a draft for the human reviewer; never posts.",
+  "description": "Solo-agent AI code reviewer that checks out the whole branch, reads your repository's own review docs and skills, and drafts or posts high-signal PR reviews.",
   "type": "module",
-  "private": true,
   "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/The-OpenROAD-Project/OpenROAD-review.git"
+  },
+  "homepage": "https://github.com/The-OpenROAD-Project/OpenROAD-review#readme",
+  "keywords": [
+    "code-review",
+    "ai-review",
+    "github-actions",
+    "pull-request",
+    "openroad",
+    "bun"
+  ],
   "bin": {
-    "or-review": "src/cli/main.ts"
+    "openroad-review": "src/cli/main.ts"
   },
   "scripts": {
-    "or-review": "bun src/cli/main.ts",
+    "openroad-review": "bun src/cli/main.ts",
     "typecheck": "tsc --noEmit -p .",
     "test": "bun test",
     "check": "bun run typecheck && bun test"

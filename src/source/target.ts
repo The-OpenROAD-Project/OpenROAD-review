@@ -1,7 +1,7 @@
 /**
  * Turns what the user asked to review (a PR number or URL, a commit, a range)
  * into a base and head commit in the local clone. PR refs are fetched from the
- * profile's upstream URL into `refs/or-review/…`, never from `origin`, because a
+ * profile's upstream URL into `refs/openroad-review/…`, never from `origin`, because a
  * clone's `origin` is often a fork.
  */
 import type { Target } from "../core/schema.ts";
@@ -98,8 +98,8 @@ export async function resolveTarget(
 				? `https://github.com/${repo}.git`
 				: (ctx.remoteUrl ?? `https://github.com/${repo}.git`);
 		const info = await ghPrView(repo, spec.pr);
-		const headRef = `refs/or-review/pr/${spec.pr}`;
-		const baseRef = `refs/or-review/base/${info.baseRefName}`;
+		const headRef = `refs/openroad-review/pr/${spec.pr}`;
+		const baseRef = `refs/openroad-review/base/${info.baseRefName}`;
 		await fetchFrom(repoPath, remoteUrl, [
 			`+refs/pull/${spec.pr}/head:${headRef}`,
 			`+refs/heads/${info.baseRefName}:${baseRef}`,

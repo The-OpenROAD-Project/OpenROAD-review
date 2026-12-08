@@ -2,7 +2,7 @@
 
 ## Purpose
 
-or-review is a generalized solo-agent AI code reviewer. It writes a draft by
+OpenROAD-review is a generalized solo-agent AI code reviewer. It writes a draft by
 default and posts an inline `COMMENT` review to GitHub when `--post` is passed.
 The immediate adoption bar for automated PR reviews is beating Gemini Code
 Assist on recall and precision.
@@ -19,7 +19,7 @@ single solo reviewer session.
 ## Generalization: in-repo docs and skills first
 
 Project-specific review knowledge belongs in each repository, not hardcoded in
-`src/core/`. `or-review` auto-detects the repo from git, inlines root guidance
+`src/core/`. `openroad-review` auto-detects the repo from git, inlines root guidance
 files (`AGENTS.md`, `CLAUDE.md`, `REVIEW.md`, `.github/copilot-instructions.md`),
 and exposes in-repo skills (`.agents/skills/*/SKILL.md`, `.claude/skills/*/SKILL.md`,
 `skills/*/SKILL.md`) via an on-demand `read_skill` tool. An optional `--profile`

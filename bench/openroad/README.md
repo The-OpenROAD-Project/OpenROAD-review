@@ -1,7 +1,7 @@
 # OpenROAD benchmark
 
 Thirty real OpenROAD bugs, each as a pair: the commit that introduced the bug and
-the commit that later fixed it. `or-review bench` reviews every introducing commit
+the commit that later fixed it. `openroad-review bench` reviews every introducing commit
 with the profile under test and a judge model decides whether any finding is the
 known bug. The share of cases hit is the recall. The format is defined in
 `docs/benchmark-format.md`; `cases.json` follows it exactly.

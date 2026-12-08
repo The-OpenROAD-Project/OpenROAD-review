@@ -1,9 +1,9 @@
-# Working on or-review
+# Working on OpenROAD-review
 
-or-review is a Bun + TypeScript CLI that runs a solo AI code reviewer over a
-checked-out branch (on the pi agent SDK, with agy kept as a benchmarking
-option). It writes a draft by default and posts to GitHub only when `--post` is
-explicitly passed.
+OpenROAD-review (`openroad-review`) is a Bun + TypeScript CLI that runs a solo
+AI code reviewer over a checked-out branch (on the pi agent SDK, with agy kept
+as a benchmarking option). It writes a draft by default and posts to GitHub only
+when `--post` is explicitly passed.
 
 Read first: [README.md](README.md) (what it does), [docs/design.md](docs/design.md)
 (why it is built this way), [docs/profile-format.md](docs/profile-format.md) and
@@ -29,7 +29,7 @@ Read first: [README.md](README.md) (what it does), [docs/design.md](docs/design.
 
 ## Changing prompts or profiles
 
-A prompt or profile change is judged by `or-review bench` at the same model,
+A prompt or profile change is judged by `openroad-review bench` at the same model,
 before and after. Report the recall change and a hand-labelled precision sample
 in the PR. The profile fingerprint in each report identifies the prompt set.
 

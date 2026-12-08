@@ -1,6 +1,6 @@
 # Engines and benchmark comparison
 
-`or-review` runs a single solo reviewer on either engine behind the `Engine`
+`openroad-review` runs a single solo reviewer on either engine behind the `Engine`
 interface in `src/core/agent.ts`:
 
 | `--engine` | Harness | Notes |
@@ -11,17 +11,17 @@ interface in `src/core/agent.ts`:
 ## Comparing benchmark runs
 
 ```sh
-or-review bench --profile openroad --only a,b,c --engine pi
-or-review bench --profile openroad --only a,b,c --engine agy
-or-review bench-compare ~/.or-review/bench/<run1> ~/.or-review/bench/<run2>
+openroad-review bench --profile openroad --only a,b,c --engine pi
+openroad-review bench --profile openroad --only a,b,c --engine agy
+openroad-review bench-compare ~/.openroad-review/bench/<run1> ~/.openroad-review/bench/<run2>
 ```
 
 A run interrupted part-way continues in its own directory with
-`or-review bench --resume <run-dir>`. Finished cases are kept, and errored or
+`openroad-review bench --resume <run-dir>`. Finished cases are kept, and errored or
 missing ones run again. The directory name carries the profile fingerprint and
 engine, so a run cannot be resumed with different prompts or another engine.
 
-`bench-compare` writes a table to `~/.or-review/bench/compare-<time>.md`
+`bench-compare` writes a table to `~/.openroad-review/bench/compare-<time>.md`
 covering recall, findings per case, cost per case and per hit, wall time,
 token breakdowns, tool calls by tool, failed stages, and a per-case table.
 Cost is computed at list price from token counts the same way for every run.
