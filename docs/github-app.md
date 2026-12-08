@@ -18,7 +18,7 @@ GitHub App passed via `app_id` and `private_key`.
 [`app-manifest.json`](../app-manifest.json) at the repository root defines the
 App's permissions (`contents: read`, `pull_requests: write`, `checks: write`,
 `issues: write`, `metadata: read`), disables webhooks (`hook_attributes.active:
-false`, `default_events: []`), and sets `public: true` so the App can be
+false` with a placeholder `url`, which GitHub requires, and `default_events: []`), and sets `public: true` so the App can be
 installed on a second organization. Because the App has no webhook and receives
 no events, an external installation grants nothing without the private key.
 
@@ -35,7 +35,10 @@ no events, an external installation grants nothing without the private key.
      "url": "https://github.com/The-OpenROAD-Project/OpenROAD-review",
      "description": "Solo-agent AI code reviewer that reads the full branch and posts non-blocking COMMENT reviews.",
      "public": true,
-     "hook_attributes": { "active": false },
+     "hook_attributes": {
+       "url": "https://github.com/The-OpenROAD-Project/OpenROAD-review",
+       "active": false
+     },
      "redirect_url": "https://github.com/The-OpenROAD-Project/OpenROAD-review",
      "default_permissions": {
        "contents": "read",
