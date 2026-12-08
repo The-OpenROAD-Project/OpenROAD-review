@@ -20,7 +20,9 @@ inputs:
     description: >-
       Optional path to an already checked-out PR branch (fetch-depth 0),
       relative to GITHUB_WORKSPACE. When empty, the action checks out the PR
-      head into _openroad-review-target.
+      head into _openroad-review-target. The PR checkout is untrusted: it must
+      be a subdirectory (not "." or the workspace root), and no step should run
+      inside it.
     required: false
     default: ""
   auto_review:
@@ -113,6 +115,7 @@ runs:
         INPUT_PR_NUMBER: ${{ inputs.pr_number }}
         INPUT_AUTO_REVIEW: ${{ inputs.auto_review }}
         ACTION_PATH: ${{ github.action_path }}
+      working-directory: ${{ github.action_path }}
       run: bun "${ACTION_PATH}/src/action/main.ts" gate
 
     - name: Check out target PR branch
@@ -147,9 +150,17 @@ runs:
         INPUT_THINKING: ${{ inputs.thinking }}
         INPUT_PROFILE: ${{ inputs.profile }}
         INPUT_POST: ${{ inputs.post }}
+      # Bun reads .env and bunfig.toml from its working directory, so never run
+      # it from the workspace, which may hold an untrusted PR checkout.
+      working-directory: ${{ github.action_path }}
       run: |
         set -euo pipefail
-        checkout_dir="${GITHUB_WORKSPACE}/${INPUT_CHECKOUT_PATH:-_openroad-review-target}"
+        checkout_rel="${INPUT_CHECKOUT_PATH:-_openroad-review-target}"
+        checkout_dir="$(realpath -m "${GITHUB_WORKSPACE}/${checkout_rel}")"
+        case "${checkout_dir}" in
+          "$(realpath -m "${GITHUB_WORKSPACE}")"/?*) ;;
+          *) echo "::error::checkout_path must be a subdirectory of GITHUB_WORKSPACE, got '${checkout_rel}'"; exit 1 ;;
+        esac
         args=(
           "${PR_NUMBER}"
           "--checkout" "${checkout_dir}"
@@ -157,7 +168,11 @@ runs:
           "--thinking" "${INPUT_THINKING}"
         )
         if [ -n "${INPUT_PROFILE}" ]; then
-          args+=("--profile" "${INPUT_PROFILE}")
+          case "${INPUT_PROFILE}" in
+            /*) profile_dir="${INPUT_PROFILE}" ;;
+            *) profile_dir="${GITHUB_WORKSPACE}/${INPUT_PROFILE}" ;;
+          esac
+          args+=("--profile" "${profile_dir}")
         fi
         if [ "${INPUT_POST}" = "true" ]; then
           args+=("--post")
@@ -177,4 +192,5 @@ runs:
         CHECK_RUN_ID: ${{ steps.gate.outputs.check_run_id }}
         OPENROAD_REVIEW_HOME: ${{ runner.temp }}/openroad-review
         ACTION_PATH: ${{ github.action_path }}
+      working-directory: ${{ github.action_path }}
       run: bun "${ACTION_PATH}/src/action/main.ts" finalize

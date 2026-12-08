@@ -31,6 +31,8 @@ export interface ReviewCommentNode {
 	id: string;
 	body: string;
 	isMinimized: boolean;
+	/** True when the token's identity (the bot) wrote it. */
+	viewerDidAuthor?: boolean;
 }
 
 export interface ReviewNode {
@@ -38,6 +40,8 @@ export interface ReviewNode {
 	databaseId?: number | null;
 	body: string;
 	isMinimized: boolean;
+	/** True when the token's identity (the bot) wrote it. */
+	viewerDidAuthor?: boolean;
 	comments: ReviewCommentNode[];
 }
 
@@ -202,11 +206,13 @@ export class GitHubClient {
 								databaseId
 								body
 								isMinimized
+								viewerDidAuthor
 								comments(first: 100) {
 									nodes {
 										id
 										body
 										isMinimized
+										viewerDidAuthor
 									}
 								}
 							}
@@ -225,8 +231,9 @@ export class GitHubClient {
 							databaseId?: number | null;
 							body: string;
 							isMinimized: boolean;
+							viewerDidAuthor?: boolean;
 							comments?: {
-								nodes: Array<{ id: string; body: string; isMinimized: boolean } | null>;
+								nodes: Array<{ id: string; body: string; isMinimized: boolean; viewerDidAuthor?: boolean } | null>;
 							};
 						} | null>;
 					};
@@ -244,13 +251,14 @@ export class GitHubClient {
 				if (!node) continue;
 				const comments: ReviewCommentNode[] = [];
 				for (const c of node.comments?.nodes ?? []) {
-					if (c) comments.push(c);
+					if (c) comments.push({ ...c, viewerDidAuthor: Boolean(c.viewerDidAuthor) });
 				}
 				reviews.push({
 					id: node.id,
 					databaseId: node.databaseId,
 					body: node.body ?? "",
 					isMinimized: Boolean(node.isMinimized),
+					viewerDidAuthor: Boolean(node.viewerDidAuthor),
 					comments,
 				});
 			}

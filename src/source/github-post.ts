@@ -116,6 +116,59 @@ function code(s: string): string {
 	return longest > 0 ? `${ticks} ${s} ${ticks}` : `${ticks}${s}${ticks}`;
 }
 
+const PROSE_HAZARD =
+	/(!?\[([^\]\n]*)\]\(([^)\s]*)[^)\n]*\))|(\bhttps?:\/\/[^\s<>()`]+)|((?<![\w@/.`-])@[A-Za-z0-9][A-Za-z0-9-]*(?:\/[A-Za-z0-9_.-]+)?)|(<)/g;
+
+function neutralizeSegment(s: string): string {
+	return s.replace(PROSE_HAZARD, (_m, link, text, url, bare, mention) => {
+		if (link) return `${text}${url ? ` (${code(url)})` : ""}`;
+		if (bare) return code(bare);
+		if (mention) return code(mention);
+		return "&lt;";
+	});
+}
+
+/**
+ * Model-written prose is posted as the bot, and a PR can steer the model. Keep
+ * it from pinging people, rendering links or images, or injecting HTML: wrap
+ * @mentions and URLs in code spans, flatten markdown links, and escape '<'.
+ * Code spans and fenced blocks are left as they are; GitHub renders them inert.
+ */
+export function neutralizeProse(md: string): string {
+	const out: string[] = [];
+	let fenceMarker: string | undefined;
+	for (const line of md.split("\n")) {
+		const open = line.match(/^\s*(`{3,}|~{3,})/);
+		if (fenceMarker) {
+			out.push(line);
+			if (open && open[1]!.startsWith(fenceMarker[0]!) && open[1]!.length >= fenceMarker.length) fenceMarker = undefined;
+			continue;
+		}
+		if (open) {
+			fenceMarker = open[1];
+			out.push(line);
+			continue;
+		}
+		out.push(
+			line
+				.split(/(`+[^`]*?`+)/)
+				.map((seg, i) => (i % 2 === 1 ? seg : neutralizeSegment(seg)))
+				.join(""),
+		);
+	}
+	return out.join("\n");
+}
+
+function neutralizeFinding(f: Finding): Finding {
+	return {
+		...f,
+		title: neutralizeProse(f.title),
+		trigger: neutralizeProse(f.trigger),
+		consequence: neutralizeProse(f.consequence),
+		proof: neutralizeProse(f.proof),
+	};
+}
+
 function escapeTableCell(s: string): string {
 	return s.replace(/\|/g, "\\|").replace(/\r?\n/g, " ");
 }
@@ -143,7 +196,7 @@ function formatFindingBody(f: Finding, opts: { suggestion: boolean; footer?: str
 
 function formatHygiene(items: HygieneItem[]): string {
 	return items
-		.map((h) => `- ${h.file ? `${code(`${h.file}${h.line ? `:${h.line}` : ""}`)} ` : ""}**${h.check}**: ${h.note}`)
+		.map((h) => `- ${h.file ? `${code(`${h.file}${h.line ? `:${h.line}` : ""}`)} ` : ""}**${neutralizeProse(h.check)}**: ${neutralizeProse(h.note)}`)
 		.join("\n");
 }
 
@@ -157,9 +210,10 @@ export function buildReviewPayload(result: RunResult, diff: string): PullRequest
 	const comments: InlineReviewComment[] = [];
 	const offDiff: Finding[] = [];
 	const inlineIds = new Set<string>();
+	const findings = result.findings.map(neutralizeFinding);
 	const model = modelName(result);
 
-	for (const f of result.findings) {
+	for (const f of findings) {
 		const loc = f.locations[0];
 		const lines = loc && loc.side !== "base" ? diffLines.get(loc.file) : undefined;
 		if (loc && lines && lines.has(loc.line)) {
@@ -186,13 +240,13 @@ export function buildReviewPayload(result: RunResult, diff: string): PullRequest
 		}
 	}
 
-	const bugs = result.findings.filter((f) => f.kind === "bug").length;
-	const questions = result.findings.filter((f) => f.kind === "question").length;
+	const bugs = findings.filter((f) => f.kind === "bug").length;
+	const questions = findings.filter((f) => f.kind === "question").length;
 	const flagged = result.hygiene.filter((h) => h.status === "flag");
 	const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
 	const summaryParts: string[] = ["## OpenROAD Review", ""];
-	if (result.findings.length === 0) {
+	if (findings.length === 0) {
 		summaryParts.push("> [!TIP]", "> **✅ No correctness findings.**");
 	} else {
 		const counts = [bugs ? `**${plural(bugs, "bug")}**` : "", questions ? `**${plural(questions, "question")}**` : ""]
@@ -204,7 +258,7 @@ export function buildReviewPayload(result: RunResult, diff: string): PullRequest
 			"| | Finding | Location |",
 			"|---|---|---|",
 		);
-		const sorted = [...result.findings].sort(
+		const sorted = [...findings].sort(
 			(a, b) =>
 				SEVERITY_ORDER.indexOf(a.severity) - SEVERITY_ORDER.indexOf(b.severity) ||
 				(a.kind === b.kind ? 0 : a.kind === "bug" ? -1 : 1),

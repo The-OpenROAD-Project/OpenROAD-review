@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { isAllowedGitCommand } from "../src/core/agy-git.ts";
 import type { RunResult } from "../src/core/schema.ts";
 import { assertLocalExecAllowed, isCiEnvironment } from "../src/core/tools.ts";
-import { buildReviewPayload, parseDiffHeadLines, REVIEW_MARKER } from "../src/source/github-post.ts";
+import { buildReviewPayload, neutralizeProse, parseDiffHeadLines, REVIEW_MARKER } from "../src/source/github-post.ts";
 import { discoverRepoContext, parseGitHubRepo } from "../src/source/repo-context.ts";
 import { RepoView } from "../src/source/repo-view.ts";
 import { Workspace } from "../src/source/workspace.ts";
@@ -223,5 +223,21 @@ describe("agy read-only git filter", () => {
 		expect(isAllowedGitCommand("git diff --output=/tmp/x")).toBe(false);
 		expect(isAllowedGitCommand("git log; rm -rf /")).toBe(false);
 		expect(isAllowedGitCommand("rm -rf /")).toBe(false);
+	});
+});
+
+describe("neutralizeProse", () => {
+	test("defuses mentions, links, images and HTML in model prose", () => {
+		const out = neutralizeProse(
+			"cc @octocat and @org/team; see [docs](https://evil.example/x) ![p](https://t.example/p.png) https://evil.example/y <img src=x>",
+		);
+		expect(out).toBe(
+			"cc `@octocat` and `@org/team`; see docs (`https://evil.example/x`) p (`https://t.example/p.png`) `https://evil.example/y` &lt;img src=x>",
+		);
+	});
+
+	test("leaves code, emails and fenced blocks alone", () => {
+		const md = "mail a@b.com, call `@Override foo<T>()`\n```cpp\n@x <y> https://z\n```\nafter @me";
+		expect(neutralizeProse(md)).toBe("mail a@b.com, call `@Override foo<T>()`\n```cpp\n@x <y> https://z\n```\nafter `@me`");
 	});
 });

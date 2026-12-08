@@ -44,7 +44,7 @@ The action's `gate` step decides whether a run should proceed:
 | Input | Default | Meaning |
 |---|---|---|
 | `pr_number` | empty | Optional PR number override (e.g. `workflow_dispatch`). Empty lets the gate resolve the PR from the event. |
-| `checkout_path` | empty | Optional path to an existing `fetch-depth: 0` PR checkout relative to `GITHUB_WORKSPACE`. Empty lets the action check out the PR itself into `_openroad-review-target`. |
+| `checkout_path` | empty | Optional path to an existing `fetch-depth: 0` PR checkout relative to `GITHUB_WORKSPACE`. Empty lets the action check out the PR itself into `_openroad-review-target`. The checkout is only read; it must be a subdirectory, never `.`, and no other step should run inside it. |
 | `auto_review` | `"true"` | Auto-review non-draft PRs from write-access authors on `opened`, `reopened`, and `ready_for_review`. |
 | `app_id` | empty | Optional GitHub App ID or Client ID. See [docs/github-app.md](github-app.md). |
 | `private_key` | empty | Optional GitHub App private key PEM paired with `app_id`. |
@@ -88,7 +88,7 @@ jobs:
   review:
     if: >-
       github.event_name != 'issue_comment' ||
-      (github.event.issue.pull_request && startsWith(github.event.comment.body, '/review'))
+      (github.event.issue.pull_request && startsWith(github.event.comment.body, '/review') && contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.comment.author_association))
     concurrency:
       group: openroad-review-${{ github.repository }}-${{ github.event.pull_request.number || github.event.issue.number }}
       cancel-in-progress: true
@@ -103,8 +103,10 @@ jobs:
           gemini_api_key: ${{ secrets.GEMINI_API_KEY }}
 ```
 
-The job-level `if:` ensures unrelated PR or issue comments never start a job or
-cancel an in-progress review in the same concurrency group.
+The job-level `if:` ensures unrelated comments, and `/review` comments from
+people without an `OWNER`, `MEMBER` or `COLLABORATOR` association, never start
+a job or cancel an in-progress review in the same concurrency group. It is only
+a cheap pre-filter: the action still checks that the commenter has write access.
 
 ### B. `/review` only (no automatic reviews)
 
@@ -128,7 +130,7 @@ permissions:
 
 jobs:
   review:
-    if: github.event.issue.pull_request && startsWith(github.event.comment.body, '/review')
+    if: github.event.issue.pull_request && startsWith(github.event.comment.body, '/review') && contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.comment.author_association)
     concurrency:
       group: openroad-review-${{ github.repository }}-${{ github.event.issue.number }}
       cancel-in-progress: true
@@ -184,7 +186,15 @@ Secrets: `GEMINI_API_KEY`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`,
 - **Read-only PR inspection:** the PR checkout (`_openroad-review-target`) is
   only read by read-only tools. Nothing in the PR checkout is installed, built,
   or executed; `--allow-exec` is hard-blocked whenever `CI` or `GITHUB_ACTIONS`
-  is set.
+  is set. Every Bun step runs from the action's own directory, so a PR's
+  `.env` or `bunfig.toml` is never loaded, and `checkout_path` must be a
+  subdirectory of the workspace.
+- **Defused model output:** a PR can try to steer the model, and whatever the
+  model writes is posted as the bot. Before posting, `@mentions` and URLs in
+  its prose are wrapped in code spans, markdown links and images are flattened
+  to text, and raw HTML is escaped. Only reviews the bot itself wrote are
+  collapsed as outdated, so pasting the review marker into a comment does not
+  hide it.
 - **Trusted base instructions:** in-repo `AGENTS.md`, `CLAUDE.md`, `REVIEW.md`,
   and `.agents/skills/*` are read from the `base` commit, so a PR cannot inject
   review instructions by editing them on `head`.

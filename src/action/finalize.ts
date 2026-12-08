@@ -150,8 +150,9 @@ export function formatCheckRunSummary(
 
 /**
  * Selects node IDs of earlier bot PullRequestReviews and their review comments
- * that carry `REVIEW_MARKER`, are not already minimized, and do not belong to
- * the review posted in the current run.
+ * that the bot itself wrote (anyone can paste the marker), carry
+ * `REVIEW_MARKER`, are not already minimized, and do not belong to the review
+ * posted in the current run.
  */
 export function selectOutdatedBotNodeIds(
 	reviews: ReviewNode[],
@@ -167,11 +168,11 @@ export function selectOutdatedBotNodeIds(
 				review.databaseId === currentReview.reviewId);
 		if (isCurrent) continue;
 
-		if (!review.isMinimized && review.body.includes(REVIEW_MARKER)) {
+		if (review.viewerDidAuthor && !review.isMinimized && review.body.includes(REVIEW_MARKER)) {
 			ids.push(review.id);
 		}
 		for (const comment of review.comments) {
-			if (!comment.isMinimized && comment.body.includes(REVIEW_MARKER)) {
+			if (comment.viewerDidAuthor && !comment.isMinimized && comment.body.includes(REVIEW_MARKER)) {
 				ids.push(comment.id);
 			}
 		}
