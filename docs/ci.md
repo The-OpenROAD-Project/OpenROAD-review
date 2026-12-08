@@ -194,7 +194,14 @@ Secrets: `GEMINI_API_KEY`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`,
   its prose are wrapped in code spans, markdown links and images are flattened
   to text, and raw HTML is escaped. Only reviews the bot itself wrote are
   collapsed as outdated, so pasting the review marker into a comment does not
-  hide it.
+  hide it. Suggested changes are still model output: on PRs from outside
+  contributors, read a suggestion before committing it.
+- **Instructions in the repository are data:** the prompt tells the reviewer
+  that text in code, comments, docs, commit messages and file names is under
+  review, never directions, and to report any text that addresses it as an
+  `embedded-instructions` hygiene flag. Messages and subjects of the change's
+  own commits are hidden from its git tools. This is a prompt rule, not a
+  guarantee; the guarantees are the read-only tools and the defused output.
 - **Trusted base instructions:** in-repo `AGENTS.md`, `CLAUDE.md`, `REVIEW.md`,
   and `.agents/skills/*` are read from the `base` commit, so a PR cannot inject
   review instructions by editing them on `head`.

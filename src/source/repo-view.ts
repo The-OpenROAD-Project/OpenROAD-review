@@ -223,11 +223,27 @@ export class RepoView {
 		return git(this.repoPath, args);
 	}
 
+	/**
+	 * Commit history. Subjects of the change's own commits (after base) are
+	 * hidden: they are untrusted author text, like the PR body.
+	 */
 	async log(opts: { path?: string; maxCount?: number; side: Side }): Promise<string> {
-		const args = ["log", "--date=short", "--format=%h %ad %an%n    %s", `-n${Math.min(opts.maxCount ?? 20, 50)}`, this.sha(opts.side)];
+		const args = ["log", "--date=short", "--format=%H%x00%h %ad %an%x00%s", `-n${Math.min(opts.maxCount ?? 20, 50)}`, this.sha(opts.side)];
 		if (opts.path) args.push("--", normalizePath(opts.path));
 		const res = await gitRaw(this.repoPath, args);
-		return res.code === 0 ? truncate(res.stdout || "No commits.") : `git log failed: ${res.stderr.trim()}`;
+		if (res.code !== 0) return `git log failed: ${res.stderr.trim()}`;
+		const own = new Set(
+			opts.side === "head" ? (await git(this.repoPath, ["rev-list", `${this.base}..${this.head}`])).split("\n").filter(Boolean) : [],
+		);
+		const out = res.stdout
+			.split("\n")
+			.filter(Boolean)
+			.map((line) => {
+				const [sha, meta, subject] = line.split("\0");
+				return `${meta}\n    ${own.has(sha!) ? "[message hidden: commits in this change are reviewed by their code]" : subject}`;
+			})
+			.join("\n");
+		return truncate(out || "No commits.");
 	}
 
 	async blame(rawPath: string, start: number, end: number, side: Side): Promise<string> {
@@ -240,7 +256,8 @@ export class RepoView {
 	/**
 	 * A commit (metadata, stat and patch) or `rev:path` file content. Commits
 	 * after the base are the PR's own; their messages are hidden unless
-	 * `showPrMessages`, because PR text is untrusted and only the goal lane sees it.
+	 * `showPrMessages`, because they are untrusted author text. The reviewer's
+	 * git_show tool always hides them.
 	 */
 	async show(rawSpec: string, showPrMessages: boolean): Promise<string> {
 		// The spec comes from the model. A leading '-' would be parsed as an

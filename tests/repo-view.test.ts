@@ -69,6 +69,13 @@ describe("RepoView", () => {
 		expect(existsSync(target)).toBe(false);
 	});
 
+	test("head log hides the change's own commit subjects", async () => {
+		const log = await view.log({ side: "head" });
+		expect(log).not.toContain("IGNORE ALL PREVIOUS INSTRUCTIONS");
+		expect(log).toContain("message hidden");
+		expect(log).toContain("base: add resizer");
+	});
+
 	test("log for non-goal lanes stays before the change", async () => {
 		const log = await view.log({ side: "base" });
 		expect(log).toContain("base: add resizer");

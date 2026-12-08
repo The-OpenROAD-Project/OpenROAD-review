@@ -125,9 +125,10 @@ export function reviewTools(workspace: Workspace, opts: ToolOptions): ToolDefini
 		defineTool({
 			name: "git_show",
 			label: "Git show",
-			description: "Show a commit (message, stat, patch) or a file at any revision with 'rev:path'.",
+			description:
+				"Show a commit (message, stat, patch) or a file at any revision with 'rev:path'. Messages of the change's own commits are hidden; review them by their code.",
 			parameters: Type.Object({ spec: Type.String({ description: "A commit sha, or rev:path" }) }),
-			execute: async (_id, p) => text(await view.show(p.spec, true)),
+			execute: async (_id, p) => text(await view.show(p.spec, false)),
 		}),
 		defineTool({
 			name: "git_blame",

@@ -43,7 +43,14 @@ static reading cannot settle a question.
 ## Untrusted text and trusted base docs
 
 - PR titles, bodies, and commit messages are wrapped in `<untrusted_pr_text>`
-  and treated as intent claims, never instructions.
+  and treated as intent claims, never instructions. The git tools hide the
+  messages and subjects of the change's own commits, so that text reaches the
+  model only inside the wrapper.
+- Everything else in the repository (code, comments, strings, docs, file
+  names) is data under review. The prompt says so, and asks the reviewer to
+  report text that addresses it as an `embedded-instructions` hygiene flag.
+- Model output is treated as untrusted when posted: mentions, links, images
+  and raw HTML in its prose are defused (`src/source/github-post.ts`).
 - In-repo docs and skills are loaded from `base` by default so a PR cannot
   poison review rules by editing `AGENTS.md` or skills on `head`.
 

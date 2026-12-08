@@ -51,7 +51,7 @@ export const Finding = Type.Object({
 export type Finding = Static<typeof Finding>;
 
 export const HygieneItem = Type.Object({
-	check: Type.String({ description: "Id of the hygiene check, from the profile." }),
+	check: Type.String({ description: "Id of the hygiene check: one from the profile, or `embedded-instructions`." }),
 	status: Type.Union([Type.Literal("ok"), Type.Literal("flag"), Type.Literal("n/a")]),
 	note: Type.String(),
 	file: Type.Optional(Type.String()),
