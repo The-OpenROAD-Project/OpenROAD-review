@@ -242,16 +242,21 @@ export class RepoView {
 	 * after the base are the PR's own; their messages are hidden unless
 	 * `showPrMessages`, because PR text is untrusted and only the goal lane sees it.
 	 */
-	async show(spec: string, showPrMessages: boolean): Promise<string> {
+	async show(rawSpec: string, showPrMessages: boolean): Promise<string> {
+		// The spec comes from the model. A leading '-' would be parsed as an
+		// option (e.g. --output=<file> writes anywhere), so refuse it outright and
+		// also end option parsing before the spec.
+		const spec = rawSpec.trim();
+		if (spec === "" || spec.startsWith("-")) return `Invalid spec ${JSON.stringify(rawSpec)}: expected a commit sha or rev:path.`;
 		const colon = spec.indexOf(":");
 		if (colon > 0) {
-			const res = await gitRaw(this.repoPath, ["show", spec]);
+			const res = await gitRaw(this.repoPath, ["show", "--no-textconv", "--end-of-options", spec]);
 			return res.code === 0 ? truncate(res.stdout) : `git show ${spec} failed: ${res.stderr.trim()}`;
 		}
 		if (!(await hasCommit(this.repoPath, spec))) return `Unknown commit ${spec}.`;
 		const inBase = await isAncestor(this.repoPath, spec, this.base);
 		const format = inBase || showPrMessages ? "commit %H%nAuthor: %an%nDate:   %ad%n%n%B" : "commit %H%nAuthor: %an%nDate:   %ad%n%n[message hidden: commits in this change are reviewed by their code]";
-		const res = await gitRaw(this.repoPath, ["show", "--no-color", "--date=short", "--stat", "-p", `--format=${format}`, spec]);
+		const res = await gitRaw(this.repoPath, ["show", "--no-color", "--date=short", "--stat", "-p", `--format=${format}`, "--end-of-options", spec]);
 		return res.code === 0 ? truncate(res.stdout) : `git show failed: ${res.stderr.trim()}`;
 	}
 }

@@ -58,6 +58,17 @@ describe("RepoView", () => {
 		expect(await view.show(`${repo.base}:README.md`, false)).toBe("test repo\n");
 	});
 
+	test("git show never treats a model-supplied spec as an option", async () => {
+		const { existsSync, mkdtempSync } = await import("node:fs");
+		const { join } = await import("node:path");
+		const { tmpdir } = await import("node:os");
+		const target = join(mkdtempSync(join(tmpdir(), "show-opt-")), "pwned:x");
+		for (const spec of [`--output=${target}`, ` --output=${target}`, `-o${target}`, "--help"]) {
+			expect(await view.show(spec, true)).toContain("Invalid spec");
+		}
+		expect(existsSync(target)).toBe(false);
+	});
+
 	test("log for non-goal lanes stays before the change", async () => {
 		const log = await view.log({ side: "base" });
 		expect(log).toContain("base: add resizer");

@@ -43,9 +43,9 @@ export async function revParse(cwd: string, rev: string): Promise<string> {
 }
 
 export async function hasCommit(cwd: string, rev: string): Promise<boolean> {
-	return (await gitRaw(cwd, ["cat-file", "-e", `${rev}^{commit}`])).code === 0;
+	return (await gitRaw(cwd, ["cat-file", "-e", "--end-of-options", `${rev}^{commit}`])).code === 0;
 }
 
 export async function isAncestor(cwd: string, ancestor: string, descendant: string): Promise<boolean> {
-	return (await gitRaw(cwd, ["merge-base", "--is-ancestor", ancestor, descendant])).code === 0;
+	return (await gitRaw(cwd, ["merge-base", "--is-ancestor", "--end-of-options", ancestor, descendant])).code === 0;
 }
