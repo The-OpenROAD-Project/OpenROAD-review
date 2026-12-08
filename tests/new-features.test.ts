@@ -133,6 +133,7 @@ describe("GitHub PR review payload (--post)", () => {
 					consequence: "overflow",
 					proof: "x * 2 overflows",
 					locations: [{ file: "src/a.cc", line: 11, end_line: 12, code_snippet: "int y = x * 2;" }],
+					suggestion: "long y = static_cast<long>(x) * 2;\n",
 				},
 				{
 					id: "F2",
@@ -161,11 +162,55 @@ describe("GitHub PR review payload (--post)", () => {
 			line: 12,
 			side: "RIGHT",
 		});
-		expect(payload.body).toContain("Findings outside the diff");
-		expect(payload.body).toContain("F2.");
-		expect(payload.body).toContain("Hygiene flags");
+		const inline = payload.comments[0]!.body;
+		expect(inline).toContain("> [!CAUTION]");
+		expect(inline).toContain("🟠 High · Bug");
+		expect(inline).toContain("```suggestion\nlong y = static_cast<long>(x) * 2;\n```");
+		expect(inline).toContain("<details><summary>Proof</summary>");
+		expect(inline).toContain(REVIEW_MARKER);
+		expect(payload.body).toContain("| 🟠 | **F1** In-diff bug | `src/a.cc:11-12` |");
+		expect(payload.body).toContain("`src/other.cc:50` _(below)_");
+		expect(payload.body).toContain("### Outside the diff");
+		expect(payload.body).toContain("> [!IMPORTANT]");
+		expect(payload.body).toContain("1 hygiene flag");
 		expect(payload.body).toContain(REVIEW_MARKER);
-		expect(payload.comments[0]!.body).toContain(REVIEW_MARKER);
+	});
+
+	test("drops a suggestion when the comment cannot cover the whole range, and fences backticks", () => {
+		const base = {
+			schema_version: 2 as const,
+			tool_version: "0.2.0",
+			engine: "pi" as const,
+			tools_mode: "read-only" as const,
+			profile_fingerprint: "abc",
+			discovered_docs: [],
+			discovered_skills: [],
+			started_at: "",
+			finished_at: "",
+			target: { kind: "pr" as const, repo: "o/r", base: "1", head: "2", files: [], additions: 0, deletions: 0 },
+			hygiene: [],
+			usage: [],
+			totals: { input_tokens: 0, output_tokens: 0, cost_usd: 0, seconds: 0 },
+		};
+		const finding = {
+			id: "F1",
+			title: "t",
+			severity: "low" as const,
+			kind: "bug" as const,
+			trigger: "x",
+			consequence: "y",
+			proof: "z",
+		};
+		const clipped = buildReviewPayload(
+			{ ...base, findings: [{ ...finding, suggestion: "a\nb", locations: [{ file: "src/a.cc", line: 12, end_line: 40, code_snippet: "" }] }] },
+			sampleDiff,
+		);
+		expect(clipped.comments[0]!.body).not.toContain("suggestion");
+		const ticks = buildReviewPayload(
+			{ ...base, findings: [{ ...finding, suggestion: "s = ```x```;", locations: [{ file: "src/a.cc", line: 11, code_snippet: "" }] }] },
+			sampleDiff,
+		);
+		expect(ticks.comments[0]!.body).toContain("````suggestion\ns = ```x```;\n````");
 	});
 });
 

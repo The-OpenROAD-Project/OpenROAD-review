@@ -48,8 +48,9 @@ bundled benchmark (`bench/openroad/`) measures recall on a larger set.
    checks the goal, the implementation and the execution flow, and submits
    only findings it has verified against the code.
 4. **A draft by default.** It writes `review.md` and `findings.json`. With
-   `--post` it submits a GitHub `COMMENT` review with inline comments; it never
-   approves or requests changes.
+   `--post` it submits a GitHub `COMMENT` review: severity-coloured inline
+   comments, one-click suggested fixes when the fix is small and certain, and a
+   summary table. It never approves or requests changes.
 
 ## Quick start
 

@@ -39,6 +39,7 @@ function renderFinding(f: Finding): string {
 		"",
 	];
 	for (const l of f.locations) lines.push(`\`${where(l)}\``, "", fence(l.code_snippet, lang(l.file)), "");
+	if (f.suggestion !== undefined) lines.push("Suggested replacement:", "", fence(f.suggestion.replace(/\n$/, ""), lang(loc.file)), "");
 	return lines.join("\n");
 }
 

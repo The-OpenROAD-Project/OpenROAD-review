@@ -4,7 +4,7 @@
  * Findings whose primary location lands on a diff line become inline review
  * comments; off-diff findings and flagged hygiene items go in the review body.
  */
-import type { Finding, HygieneItem, Location, RunResult } from "../core/schema.ts";
+import type { Finding, HygieneItem, Location, RunResult, Severity } from "../core/schema.ts";
 
 /** Hidden HTML marker embedded in review and inline comment bodies so CI can identify prior bot reviews. */
 export const REVIEW_MARKER = "<!-- openroad-review -->";
@@ -78,60 +78,109 @@ function formatLocation(loc: Location): string {
 	return `${loc.file}:${range}${loc.side === "base" ? " (base)" : ""}`;
 }
 
-function formatInlineBody(f: Finding): string {
-	const parts = [
-		`**${f.id} [${f.kind} / ${f.severity}]: ${f.title}**`,
-		"",
-		`- **Trigger:** ${f.trigger}`,
-		`- **Consequence:** ${f.consequence}`,
-		"",
-		f.proof.trim(),
-	];
-	if (f.locations.length > 1) {
-		parts.push("", "Related locations:", ...f.locations.slice(1).map((l) => `- \`${formatLocation(l)}\``));
-	}
-	parts.push("", REVIEW_MARKER);
-	return parts.join("\n");
+const SEVERITY_EMOJI: Record<Severity, string> = {
+	critical: "🔴",
+	high: "🟠",
+	medium: "🟡",
+	low: "🔵",
+};
+
+const SEVERITY_ORDER: Severity[] = ["critical", "high", "medium", "low"];
+
+function capitalize(s: string): string {
+	return s.charAt(0).toUpperCase() + s.slice(1);
 }
 
-function formatSummaryFinding(f: Finding): string {
-	const loc = f.locations[0]!;
-	return [
-		`### ${f.id}. \`${formatLocation(loc)}\`: ${f.kind} [${f.severity}]: ${f.title}`,
+/** GitHub alert type: colored callout box. Questions are purple; bugs by severity. */
+function alertType(f: Finding): string {
+	if (f.kind === "question") return "IMPORTANT";
+	if (f.severity === "critical" || f.severity === "high") return "CAUTION";
+	if (f.severity === "medium") return "WARNING";
+	return "NOTE";
+}
+
+function severityLabel(f: Finding): string {
+	return `${SEVERITY_EMOJI[f.severity]} ${capitalize(f.severity)} · ${f.kind === "bug" ? "Bug" : "Question"}`;
+}
+
+/** A code fence longer than any backtick run in `content`, so the content cannot close it. */
+function fence(content: string): string {
+	const longest = Math.max(0, ...(content.match(/`+/g) ?? []).map((r) => r.length));
+	return "`".repeat(Math.max(3, longest + 1));
+}
+
+/** Inline-code span safe for content containing backticks. */
+function code(s: string): string {
+	const longest = Math.max(0, ...(s.match(/`+/g) ?? []).map((r) => r.length));
+	const ticks = "`".repeat(longest + 1);
+	return longest > 0 ? `${ticks} ${s} ${ticks}` : `${ticks}${s}${ticks}`;
+}
+
+function escapeTableCell(s: string): string {
+	return s.replace(/\|/g, "\\|").replace(/\r?\n/g, " ");
+}
+
+function formatFindingBody(f: Finding, opts: { suggestion: boolean; footer?: string }): string {
+	const parts = [
+		`> [!${alertType(f)}]`,
+		`> **${severityLabel(f)}** — ${f.title}`,
 		"",
 		`- **Trigger:** ${f.trigger}`,
-		`- **Consequence:** ${f.consequence}`,
-		"",
-		f.proof.trim(),
-	].join("\n");
+		`- **Impact:** ${f.consequence}`,
+	];
+	if (opts.suggestion && f.suggestion !== undefined) {
+		const text = f.suggestion.replace(/\n$/, "");
+		const fc = fence(text);
+		parts.push("", `${fc}suggestion`, text, fc);
+	}
+	parts.push("", "<details><summary>Proof</summary>", "", f.proof.trim(), "", "</details>");
+	if (f.locations.length > 1) {
+		parts.push("", "**Related locations:**", ...f.locations.slice(1).map((l) => `- ${code(formatLocation(l))}`));
+	}
+	if (opts.footer) parts.push("", opts.footer);
+	return parts.join("\n");
 }
 
 function formatHygiene(items: HygieneItem[]): string {
 	return items
-		.map((h) => `- ${h.file ? `\`${h.file}${h.line ? `:${h.line}` : ""}\` ` : ""}**${h.check}**: ${h.note}`)
+		.map((h) => `- ${h.file ? `${code(`${h.file}${h.line ? `:${h.line}` : ""}`)} ` : ""}**${h.check}**: ${h.note}`)
 		.join("\n");
+}
+
+function modelName(result: RunResult): string | undefined {
+	const m = result.usage.find((u) => u.model)?.model;
+	return m ? (m.split("/").pop() ?? m) : undefined;
 }
 
 export function buildReviewPayload(result: RunResult, diff: string): PullRequestReviewPayload {
 	const diffLines = parseDiffHeadLines(diff);
 	const comments: InlineReviewComment[] = [];
 	const offDiff: Finding[] = [];
+	const inlineIds = new Set<string>();
+	const model = modelName(result);
 
 	for (const f of result.findings) {
 		const loc = f.locations[0];
 		const lines = loc && loc.side !== "base" ? diffLines.get(loc.file) : undefined;
 		if (loc && lines && lines.has(loc.line)) {
+			const multi = loc.end_line !== undefined && loc.end_line > loc.line;
+			const rangeOnDiff = multi && lines.has(loc.end_line!);
+			// A suggestion replaces exactly the commented lines, so only attach it when
+			// the comment covers the finding's whole range.
+			const suggestion = !multi || rangeOnDiff;
+			const footer = `<sub>${f.id} · OpenROAD Review${model ? ` · ${model}` : ""}</sub>`;
 			const comment: InlineReviewComment = {
 				path: loc.file,
-				line: loc.end_line && loc.end_line > loc.line && lines.has(loc.end_line) ? loc.end_line : loc.line,
+				line: rangeOnDiff ? loc.end_line! : loc.line,
 				side: "RIGHT",
-				body: formatInlineBody(f),
+				body: `${formatFindingBody(f, { suggestion, footer })}\n${REVIEW_MARKER}`,
 			};
-			if (loc.end_line && loc.end_line > loc.line && lines.has(loc.end_line)) {
+			if (rangeOnDiff) {
 				comment.start_line = loc.line;
 				comment.start_side = "RIGHT";
 			}
 			comments.push(comment);
+			inlineIds.add(f.id);
 		} else {
 			offDiff.push(f);
 		}
@@ -140,31 +189,60 @@ export function buildReviewPayload(result: RunResult, diff: string): PullRequest
 	const bugs = result.findings.filter((f) => f.kind === "bug").length;
 	const questions = result.findings.filter((f) => f.kind === "question").length;
 	const flagged = result.hygiene.filter((h) => h.status === "flag");
+	const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
-	const summaryParts: string[] = [
-		"## Automated AI Code Review",
-		"",
-		bugs > 0
-			? `Found **${bugs} bug(s)**${questions ? ` and **${questions} question(s)**` : ""}${comments.length ? ` (${comments.length} posted inline)` : ""}.`
-			: questions > 0
-				? `No proven bugs; **${questions} question(s)** for the author${comments.length ? ` (${comments.length} posted inline)` : ""}.`
-				: "No correctness findings.",
-	];
+	const summaryParts: string[] = ["## OpenROAD Review", ""];
+	if (result.findings.length === 0) {
+		summaryParts.push("> [!TIP]", "> **✅ No correctness findings.**");
+	} else {
+		const counts = [bugs ? `**${plural(bugs, "bug")}**` : "", questions ? `**${plural(questions, "question")}**` : ""]
+			.filter(Boolean)
+			.join(" and ");
+		summaryParts.push(
+			`Found ${counts}${comments.length ? ` · ${comments.length} posted inline` : ""}.`,
+			"",
+			"| | Finding | Location |",
+			"|---|---|---|",
+		);
+		const sorted = [...result.findings].sort(
+			(a, b) =>
+				SEVERITY_ORDER.indexOf(a.severity) - SEVERITY_ORDER.indexOf(b.severity) ||
+				(a.kind === b.kind ? 0 : a.kind === "bug" ? -1 : 1),
+		);
+		for (const f of sorted) {
+			const where = inlineIds.has(f.id) ? "" : " _(below)_";
+			summaryParts.push(
+				`| ${SEVERITY_EMOJI[f.severity]} | **${f.id}** ${escapeTableCell(f.title)}${f.kind === "question" ? " ❓" : ""} | ${escapeTableCell(code(formatLocation(f.locations[0]!)))}${where} |`,
+			);
+		}
+	}
 
 	if (offDiff.length > 0) {
-		summaryParts.push("", "### Findings outside the diff", "");
-		for (const f of offDiff) summaryParts.push(formatSummaryFinding(f), "");
+		summaryParts.push("", "### Outside the diff", "");
+		for (const f of offDiff) {
+			summaryParts.push(`#### ${f.id} · ${code(formatLocation(f.locations[0]!))}`, "", formatFindingBody(f, { suggestion: false }), "");
+		}
 	}
 
 	if (flagged.length > 0) {
-		summaryParts.push("", "### Hygiene flags", "", formatHygiene(flagged));
+		summaryParts.push(
+			"",
+			`<details><summary>🧹 ${plural(flagged.length, "hygiene flag")}</summary>`,
+			"",
+			formatHygiene(flagged),
+			"",
+			"</details>",
+		);
 	}
 
-	summaryParts.push(
-		"",
-		`<sub>openroad-review ${result.tool_version} (${result.engine}, ${result.tools_mode}${result.profile ? `, profile ${result.profile}` : ""})</sub>`,
-		REVIEW_MARKER,
-	);
+	const meta = [
+		`openroad-review ${result.tool_version}`,
+		model,
+		result.engine,
+		result.tools_mode,
+		result.profile ? `profile ${result.profile}` : undefined,
+	].filter(Boolean);
+	summaryParts.push("", `<sub>${meta.join(" · ")}</sub>`, REVIEW_MARKER);
 
 	return {
 		commit_id: result.target.head,

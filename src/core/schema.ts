@@ -41,6 +41,12 @@ export const Finding = Type.Object({
 	consequence: Type.String(),
 	proof: Type.String({ description: "The verified argument, citing locations." }),
 	locations: Type.Array(Location, { minItems: 1 }),
+	suggestion: Type.Optional(
+		Type.String({
+			description:
+				"Optional exact replacement text for the head-side lines of the first location (line through end_line, inclusive), with original indentation. Only when the fix is small, local and certain; omit otherwise.",
+		}),
+	),
 });
 export type Finding = Static<typeof Finding>;
 
