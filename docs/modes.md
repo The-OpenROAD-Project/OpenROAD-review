@@ -6,7 +6,7 @@ interface in `src/core/agent.ts`:
 | `--engine` | Harness | Notes |
 |---|---|---|
 | `pi` (default) | pi SDK (`src/core/agent.ts`) | Supports Gemini, Claude, OpenAI/Codex via API keys; supports `--allow-exec` locally. |
-| `agy` | Antigravity CLI (`src/core/agy.ts`) | Kept for benchmarking (`--engine agy`). Read-only git allow-list (`agy-git.ts`), Gemini API key only. |
+| `agy` | Antigravity CLI (`src/core/agy.ts`) | Kept for benchmarking (`--engine agy`). Read-only git allow-list (`agy-git.ts`), Gemini API key only. Runs in its own head worktree with agent instruction files (`AGENTS.md`, `GEMINI.md`, `CLAUDE.md`, `.agents/`, `.gemini/`, `.claude/`) left out, since agy would load them from a PR. |
 
 ## Comparing benchmark runs
 

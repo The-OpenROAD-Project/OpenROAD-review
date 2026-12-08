@@ -3,8 +3,9 @@
  * instead of a pi session, kept as a benchmarking option (`--engine agy`).
  *
  * - Code: agy works on real files with its own tools, so the engine checks out
- *   base and head as two detached worktrees in a temp dir (or reuses the
- *   provided head checkout) and removes any worktrees it created on `dispose()`.
+ *   base and head as two detached worktrees in a temp dir and removes them on
+ *   `dispose()`. The head worktree leaves out agent instruction files, which agy
+ *   would otherwise load from its workspace (see `create`).
  * - History: the terminal is allowed only the read-only git commands in
  *   `agy-git.ts`, matching pi's read-only git tools.
  * - Billing: always the Gemini API key (`modelProvider: "gemini"` plus
@@ -25,6 +26,24 @@ const SETTINGS = JSON.stringify({ modelProvider: "gemini", permissions: { allow:
 const NUDGES = 4;
 const ALLOWED_COMMANDS =
 	"Only these terminal commands are allowed, with plain options: `git log`, `git show`, `git diff`, `git blame`, `git grep`. No pipes, redirects, `;`/`&&`, `--output`, `--all` or other commands.";
+
+/** Paths agent CLIs load as instructions or configuration from their workspace. */
+export const AGENT_FILE_PATTERN = /(^|\/)((AGENTS|GEMINI|CLAUDE)\.md$|\.(agents?|gemini|claude|antigravity)\/)/i;
+
+/**
+ * A detached worktree of `head` with every file matching AGENT_FILE_PATTERN
+ * marked skip-worktree and never written to disk.
+ */
+export async function addHeadWorktreeWithoutAgentFiles(repoPath: string, dir: string, head: string): Promise<string[]> {
+	await git(repoPath, ["worktree", "add", "--quiet", "--detach", "--no-checkout", dir, head]);
+	await git(dir, ["read-tree", "HEAD"]);
+	const hidden = (await git(dir, ["ls-files", "-z"])).split("\0").filter((p) => p && AGENT_FILE_PATTERN.test(p));
+	for (let i = 0; i < hidden.length; i += 200) {
+		await git(dir, ["update-index", "--skip-worktree", "--", ...hidden.slice(i, i + 200)]);
+	}
+	await git(dir, ["checkout-index", "--all", "--quiet"]);
+	return hidden;
+}
 
 /** "google/gemini-4-neon" at "high" → agy's "gemini-4-neon-high". */
 export function agyModelId(model: string, thinking: string): string {
@@ -147,7 +166,6 @@ export class AgyEngine implements Engine {
 		readonly baseDir: string,
 		readonly taskDir: string,
 		readonly base: string,
-		private readonly ownsHeadWorktree: boolean,
 	) {}
 
 	get toolsText(): string {
@@ -156,38 +174,42 @@ export class AgyEngine implements Engine {
 			`\`${this.baseDir}\` (git revision \`${this.base}\`). Read code with your file tools (\`view_file\`, \`grep_search\`, \`find_by_name\`, \`list_dir\`).`,
 			"For history, run read-only git in the terminal from the workspace: `git log`, `git show <rev>:<path>`, `git diff`, `git blame`, `git grep`.",
 			`If the repository has skills listed in your instructions, read their SKILL.md files from \`${this.baseDir}\`.`,
+			"Agent instruction files (AGENTS.md, GEMINI.md, CLAUDE.md, .agents/, .gemini/, .claude/) are not checked out in the workspace; if the change edits one, read it with `git show HEAD:<path>`.",
 			`In the workspace, \`HEAD\` is the change and \`${this.base}\` is \`base\`. ${ALLOWED_COMMANDS}`,
 			"Do not use the web. You cannot build, run or edit anything; do not write files or plans. Read 150-300 line windows, not 20 lines at a time.",
 		].join(" ");
 	}
 
 	/**
-	 * Checks out `base` (and `head` if no existing checkout was supplied) as
-	 * detached worktrees of the local clone.
+	 * Checks out `base` and `head` as detached worktrees of the local clone.
+	 * agy runs inside the head worktree and loads agent instructions it finds
+	 * there (AGENTS.md, GEMINI.md, .agents/rules, ...), which a PR controls. So
+	 * the head worktree is always our own, with those paths left unchecked-out
+	 * (skip-worktree, so git still sees a clean tree). Trusted guidance comes
+	 * from base; the head versions stay readable through `git show HEAD:<path>`.
+	 * An existing checkout is never used as agy's workspace.
 	 */
-	static async create(repoPath: string, base: string, head: string, existingHeadDir?: string): Promise<AgyEngine> {
+	static async create(repoPath: string, base: string, head: string): Promise<AgyEngine> {
 		if (!process.env.GEMINI_API_KEY) throw new Error("--engine agy runs on the Gemini API key: set GEMINI_API_KEY");
 		const root = mkdtempSync(join(tmpdir(), "openroad-review-agy-"));
-		const headDir = existingHeadDir ?? join(root, "head");
+		const headDir = join(root, "head");
 		const baseDir = join(root, "base");
 		const taskDir = join(root, "task");
 		mkdirSync(taskDir);
-		const ownsHeadWorktree = !existingHeadDir;
 		try {
-			if (ownsHeadWorktree) await git(repoPath, ["worktree", "add", "--quiet", "--detach", headDir, head]);
+			await addHeadWorktreeWithoutAgentFiles(repoPath, headDir, head);
 			await git(repoPath, ["worktree", "add", "--quiet", "--detach", baseDir, base]);
 		} catch (err) {
-			if (ownsHeadWorktree) await git(repoPath, ["worktree", "remove", "--force", headDir]).catch(() => {});
+			await git(repoPath, ["worktree", "remove", "--force", headDir]).catch(() => {});
 			await git(repoPath, ["worktree", "remove", "--force", baseDir]).catch(() => {});
 			rmSync(root, { recursive: true, force: true });
 			throw err;
 		}
-		return new AgyEngine(repoPath, root, headDir, baseDir, taskDir, base, ownsHeadWorktree);
+		return new AgyEngine(repoPath, root, headDir, baseDir, taskDir, base);
 	}
 
 	async dispose(): Promise<void> {
-		const toRemove = this.ownsHeadWorktree ? [this.headDir, this.baseDir] : [this.baseDir];
-		for (const dir of toRemove) await git(this.repoPath, ["worktree", "remove", "--force", dir]).catch(() => {});
+		for (const dir of [this.headDir, this.baseDir]) await git(this.repoPath, ["worktree", "remove", "--force", dir]).catch(() => {});
 		rmSync(this.root, { recursive: true, force: true });
 	}
 

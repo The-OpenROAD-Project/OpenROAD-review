@@ -102,7 +102,7 @@ export async function review(input: ReviewInput): Promise<ReviewOutput> {
 	});
 	const engine: Engine =
 		engineName === "agy"
-			? await AgyEngine.create(input.repoPath, input.target.base, input.target.head, workspace.workDir)
+			? await AgyEngine.create(input.repoPath, input.target.base, input.target.head)
 			: piEngine;
 
 	try {

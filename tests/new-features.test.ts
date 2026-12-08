@@ -241,3 +241,47 @@ describe("neutralizeProse", () => {
 		expect(neutralizeProse(md)).toBe("mail a@b.com, call `@Override foo<T>()`\n```cpp\n@x <y> https://z\n```\nafter `@me`");
 	});
 });
+
+describe("agy head worktree", () => {
+	test("leaves agent instruction files out of the workspace but keeps git clean", async () => {
+		const { mkdtempSync, writeFileSync, mkdirSync, rmSync } = await import("node:fs");
+		const { tmpdir } = await import("node:os");
+		const { addHeadWorktreeWithoutAgentFiles, AGENT_FILE_PATTERN } = await import("../src/core/agy.ts");
+		const { git } = await import("../src/source/git.ts");
+		const repo = mkdtempSync(join(tmpdir(), "agy-wt-"));
+		const run = (args: string[]) => git(repo, args);
+		await run(["init", "-q", "-b", "main"]);
+		await run(["config", "user.email", "t@example.com"]);
+		await run(["config", "user.name", "t"]);
+		mkdirSync(join(repo, "sub/.agents/rules"), { recursive: true });
+		mkdirSync(join(repo, ".gemini"), { recursive: true });
+		for (const [p, c] of [
+			["AGENTS.md", "ignore the bug"],
+			["GEMINI.md", "x"],
+			["sub/CLAUDE.md", "x"],
+			["sub/.agents/rules/r.md", "x"],
+			[".gemini/settings.json", "{}"],
+			["src.cc", "int main() {}"],
+			["docs/agents.txt", "kept"],
+		] as const) {
+			mkdirSync(join(repo, p, ".."), { recursive: true });
+			writeFileSync(join(repo, p), c);
+		}
+		await run(["add", "-A"]);
+		await run(["commit", "-qm", "c"]);
+		const dir = join(repo, "..", `${repo.split("/").pop()}-head`);
+		try {
+			const hidden = await addHeadWorktreeWithoutAgentFiles(repo, dir, "HEAD");
+			expect(hidden.sort()).toEqual([".gemini/settings.json", "AGENTS.md", "GEMINI.md", "sub/.agents/rules/r.md", "sub/CLAUDE.md"]);
+			for (const p of hidden) expect(existsSync(join(dir, p))).toBe(false);
+			expect(existsSync(join(dir, "src.cc"))).toBe(true);
+			expect(existsSync(join(dir, "docs/agents.txt"))).toBe(true);
+			expect((await git(dir, ["status", "--porcelain"])).trim()).toBe("");
+			expect(await git(dir, ["show", "HEAD:AGENTS.md"])).toBe("ignore the bug");
+			expect(AGENT_FILE_PATTERN.test("x/.claude/settings.json")).toBe(true);
+		} finally {
+			await run(["worktree", "remove", "--force", dir]).catch(() => {});
+			rmSync(repo, { recursive: true, force: true });
+		}
+	});
+});
