@@ -419,7 +419,10 @@ describe("agy read-only git filter", () => {
 });
 
 describe("neutralizeProse", () => {
-	const assertNoActiveSyntax = (out: string) => {
+	const assertNoActiveSyntax = (raw: string) => {
+		// Content of our rebuilt `code` spans renders as literal text; check the rest.
+		// A delimiter is a backtick preceded by an even number of backslashes.
+		const out = raw.replace(/(?<=(?:^|[^\\])(?:\\\\)*)`[^`\n]+`/g, "");
 		// No unescaped @, [, < (every occurrence preceded by an odd number of backslashes).
 		expect(out).not.toMatch(/(?<!\\)(?:\\\\)*[@[<]/);
 		// Every @ is immediately followed by zero-width space to defeat GitHub post-HTML mention/email linking.
@@ -458,6 +461,15 @@ describe("neutralizeProse", () => {
 		for (const input of bypasses) {
 			assertNoActiveSyntax(neutralizeProse(input));
 		}
+	});
+
+	test("keeps simple code spans as code, escaping everything around them", () => {
+		expect(neutralizeProse("call `lines[i]` when `n > 0` @octocat")).toBe("call `lines[i]` when `n > 0` \\@\u200boctocat");
+		// Stray backticks are escaped, so they cannot pair with a span delimiter.
+		expect(neutralizeProse("a ` b `c` d")).toBe("a ` b `c\\` d");
+		expect(neutralizeProse("``x``")).toBe("\\``x`\\`");
+		// A backslash before a span is escaped, so it cannot escape the delimiter.
+		expect(neutralizeProse("\\`@x`")).toBe("\\\\`@x`");
 	});
 });
 

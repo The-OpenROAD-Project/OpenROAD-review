@@ -139,6 +139,17 @@ function code(s: string): string {
  * links, images, or raw HTML.
  */
 export function neutralizeProse(md: string): string {
+	// Simple `code` spans (one backtick each side, no backtick or line break
+	// inside) are rebuilt by us; GitHub renders their content as literal text.
+	// Everything else, including any stray backtick, is escaped, so the only
+	// unescaped backticks in the output are the delimiters of these spans.
+	return md
+		.split(/(`[^`\r\n]+`)/)
+		.map((part, i) => (i % 2 === 1 ? code(part.slice(1, -1)) : escapeProse(part)))
+		.join("");
+}
+
+function escapeProse(md: string): string {
 	return md
 		.replace(/[\\`@[\]<>!*_~|#&]/g, (ch) => {
 			// GitHub's @mention, mailto:, and #issue linkifiers run after CommonMark
