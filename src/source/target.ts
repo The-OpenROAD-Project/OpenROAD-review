@@ -62,7 +62,7 @@ async function diffStats(repoPath: string, base: string, head: string) {
 	return { files, additions, deletions };
 }
 
-interface GhPr {
+export interface GhPr {
 	number: number;
 	title: string;
 	body: string;
@@ -97,9 +97,18 @@ async function localPrRefs(repoPath: string, info: GhPr): Promise<{ head: string
 
 export async function resolveTarget(
 	spec: TargetSpec,
-	ctx: { repoPath: string; repo: string; remoteUrl?: string; strictRepo?: boolean },
+	ctx: {
+		repoPath: string;
+		repo: string;
+		remoteUrl?: string;
+		strictRepo?: boolean;
+		expectHead?: string;
+		/** Override for tests so PR resolution can be exercised without invoking `gh`. */
+		fetchPrInfo?: (repo: string, pr: number) => Promise<GhPr>;
+	},
 ): Promise<ResolvedTarget> {
 	const { repoPath } = ctx;
+	const expectedHead = ctx.expectHead?.trim().toLowerCase();
 	if (spec.kind === "pr") {
 		const repo = spec.repo ?? ctx.repo;
 		if (ctx.strictRepo && repo.toLowerCase() !== ctx.repo.toLowerCase())
@@ -110,7 +119,12 @@ export async function resolveTarget(
 			spec.repo && spec.repo.toLowerCase() !== ctx.repo.toLowerCase()
 				? `https://github.com/${repo}.git`
 				: (ctx.remoteUrl ?? `https://github.com/${repo}.git`);
-		const info = await ghPrView(repo, spec.pr);
+		const info = await (ctx.fetchPrInfo ?? ghPrView)(repo, spec.pr);
+		if (expectedHead && info.headRefOid.toLowerCase() !== expectedHead) {
+			throw new Error(
+				`PR #${spec.pr} head mismatch: expected ${expectedHead}, but GitHub reports ${info.headRefOid}.`,
+			);
+		}
 		const headRef = `refs/openroad-review/pr/${spec.pr}`;
 		const baseRef = `refs/openroad-review/base/${info.baseRefName}`;
 		try {
@@ -127,7 +141,12 @@ export async function resolveTarget(
 			await git(repoPath, ["update-ref", baseRef, local.base]);
 		}
 		const head = await revParse(repoPath, headRef);
-		if (head !== info.headRefOid)
+		if (expectedHead && head.toLowerCase() !== expectedHead) {
+			throw new Error(
+				`PR #${spec.pr} head mismatch: expected ${expectedHead}, but fetched ${head}.`,
+			);
+		}
+		if (!expectedHead && head !== info.headRefOid)
 			console.warn(`note: fetched head ${head.slice(0, 12)} differs from GitHub's ${info.headRefOid.slice(0, 12)}; reviewing the fetched one.`);
 		// The diff GitHub shows: from the merge-base with the base branch.
 		const base = (await git(repoPath, ["merge-base", baseRef, head])).trim();
@@ -149,6 +168,9 @@ export async function resolveTarget(
 	await ensureCommit(repoPath, ctx.remoteUrl, spec.kind === "commit" ? spec.rev : spec.head);
 	if (spec.kind === "range") await ensureCommit(repoPath, ctx.remoteUrl, spec.base);
 	const head = await revParse(repoPath, headRev);
+	if (expectedHead && head.toLowerCase() !== expectedHead) {
+		throw new Error(`Target head mismatch: expected ${expectedHead}, got ${head}.`);
+	}
 	const base = await revParse(repoPath, baseRev);
 	const stats = await diffStats(repoPath, base, head);
 	const messages = await gitRaw(repoPath, ["log", "--format=%B%n---", `${base}..${head}`]);

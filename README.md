@@ -49,7 +49,8 @@ bundled benchmark (`bench/openroad/`) measures recall on a larger set.
    only findings it has verified against the code.
 4. **A draft by default.** It writes `review.md` and `findings.json`. With
    `--post` it submits a GitHub `COMMENT` review: severity-coloured inline
-   comments, one-click suggested fixes when the fix is small and certain, and a
+   comments, proposed fixes in plain fenced code blocks for maintainers to
+   review and apply themselves (never one-click suggestion blocks), and a
    summary table. It never approves or requests changes.
 
 ## Quick start
@@ -89,15 +90,12 @@ on:
 
 permissions:
   contents: read
-  pull-requests: write
-  checks: write
-  issues: write
 
 jobs:
   review:
     if: >-
-      github.event_name != 'issue_comment' ||
-      (github.event.issue.pull_request && startsWith(github.event.comment.body, '/review') && contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.comment.author_association))
+      (github.event_name == 'pull_request_target' && !github.event.pull_request.draft && contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.pull_request.author_association)) ||
+      (github.event_name == 'issue_comment' && github.event.issue.pull_request && startsWith(github.event.comment.body, '/review') && contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.comment.author_association))
     concurrency:
       group: openroad-review-${{ github.repository }}-${{ github.event.pull_request.number || github.event.issue.number }}
       cancel-in-progress: true
@@ -146,12 +144,13 @@ overlay adds focus briefs, module notes and a hygiene checklist:
 | Mode | Tools | Where |
 |---|---|---|
 | Default | `read_file`, `grep`, `find_files`, `list_dir`, `pr_diff`, `git_log`, `git_show`, `git_blame`, `read_skill`, `submit` | Everywhere. No shell, no writes, no network. |
-| `--allow-exec` | adds `run_command`, `write_file`, `edit_file`, confined to the temporary checkout | Local only. Refused when `CI` or `GITHUB_ACTIONS` is set. |
+| `--allow-exec` | adds `run_command` (secret env vars stripped), `write_file`, `edit_file` rooted in the temporary checkout (not OS-sandboxed) | Local only. Refused when `CI` or `GITHUB_ACTIONS` is set. |
 
 With `--allow-exec` the reviewer is told to run something only when reading
 cannot settle a question, and to prefer a targeted test or a small reproducer
-over a full build. Use it on changes you trust: the PR's code can run on your
-machine.
+over a full build. Shell commands are not sandboxed — **do not use
+`--allow-exec` on untrusted PRs**; only enable it on code you trust to run on
+your machine.
 
 ## Usage
 

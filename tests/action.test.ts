@@ -458,6 +458,40 @@ describe("runGate end-to-end with fake fetch", () => {
 			rmSync(dir, { recursive: true, force: true });
 		}
 	});
+
+	test("explicit INPUT_PR_NUMBER always resolves and outputs head_sha", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "or-gate-explicit-"));
+		try {
+			const outputPath = join(dir, "github-output.txt");
+			writeFileSync(outputPath, "");
+			const sha = "a".repeat(40);
+			const fakeFetch: FetchFn = async (url) => {
+				if (url.endsWith("/pulls/99")) return jsonResponse({ number: 99, state: "open", head: { sha } });
+				if (url.endsWith("/check-runs")) return jsonResponse({ id: 4242 }, 201);
+				return jsonResponse({ message: "unexpected" }, 404);
+			};
+			const { logger, warnings } = makeLogger();
+			const result = await runGate({
+				env: {
+					GH_TOKEN: "tok",
+					GITHUB_REPOSITORY: "org/repo",
+					GITHUB_EVENT_NAME: "workflow_dispatch",
+					INPUT_PR_NUMBER: "99",
+					GITHUB_OUTPUT: outputPath,
+				},
+				fetchFn: fakeFetch,
+				logger,
+			});
+			expect(warnings).toEqual([]);
+			expect(result).toMatchObject({ run: true, prNumber: 99, headSha: sha, checkRunId: 4242 });
+			const out = readFileSync(outputPath, "utf8");
+			expect(out).toContain("run=true\n");
+			expect(out).toContain("pr_number=99\n");
+			expect(out).toContain(`head_sha=${sha}\n`);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
 });
 
 describe("check-run formatting", () => {

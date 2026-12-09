@@ -32,6 +32,7 @@ Usage:
 Options:
   --repo-path <dir>    local git clone (default: current git repo, OPENROAD_REVIEW_REPO_PATH, or config)
   --checkout <dir>     existing branch checkout to inspect directly (e.g. in CI)
+  --expect-head <sha>  fail unless the resolved head commit (and --checkout HEAD) matches this exact SHA
   --profile <dir>      optional profile overlay (default: none; uses in-repo docs & skills)
   --engine pi|agy      agent harness (default pi; agy kept for benchmarking)
   --model <p/id>       model for review, e.g. google/gemini-4-neon (or OPENROAD_REVIEW_MODEL)
@@ -124,6 +125,7 @@ async function main(argv: string[]): Promise<number> {
 			range: { type: "string" },
 			"repo-path": { type: "string" },
 			checkout: { type: "string" },
+			"expect-head": { type: "string" },
 			profile: { type: "string" },
 			engine: { type: "string" },
 			model: { type: "string" },
@@ -212,6 +214,11 @@ async function main(argv: string[]): Promise<number> {
 		die("--post is only supported when reviewing a pull request (<pr-number | pr-url>).");
 	}
 
+	const expectHead = values["expect-head"]?.trim();
+	if (values["expect-head"] !== undefined && (!expectHead || !/^[0-9a-f]{40}$/i.test(expectHead))) {
+		die(`--expect-head must be a 40-character commit SHA, got ${JSON.stringify(values["expect-head"])}`);
+	}
+
 	log(`Resolving ${spec.kind}…`);
 	const detected = profile ? { repo: profile.repo, remoteUrl: profile.remoteUrl } : await detectRepoFromGit(repoPath);
 	const target = await resolveTarget(spec, {
@@ -219,6 +226,7 @@ async function main(argv: string[]): Promise<number> {
 		repo: detected.repo,
 		remoteUrl: detected.remoteUrl,
 		strictRepo: Boolean(profile),
+		expectHead,
 	});
 	log(
 		`Reviewing ${target.base.slice(0, 12)}..${target.head.slice(0, 12)}: ${target.files.length} files, +${target.additions} −${target.deletions}; model ${cfg.models.default.model}, ${cfg.engine}${allowExec ? ", local-exec" : ""}`,
@@ -230,6 +238,7 @@ async function main(argv: string[]): Promise<number> {
 		models: cfg.models,
 		engine: cfg.engine,
 		checkoutDir: values.checkout,
+		expectHead,
 		allowExec,
 		trustHeadDocs: Boolean(values["trust-head-docs"]),
 		onEvent: (e) => {

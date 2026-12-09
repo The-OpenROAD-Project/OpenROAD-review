@@ -26,9 +26,31 @@ describe("RepoView", () => {
 		expect(await view.readFile("openroad/rsz", "head")).toContain("is a directory");
 	});
 
-	test("refuses paths that climb out of the repo", () => {
+	test("refuses paths that climb out of the repo or reference .git", async () => {
 		expect(() => normalizePath("../etc/passwd")).toThrow();
 		expect(normalizePath(".\\openroad\\rsz\\")).toBe("openroad/rsz");
+		await expect(view.readFile(".git/config", "head")).rejects.toThrow(/\.git paths are not allowed/);
+		await expect(view.readFile("sub/.git/HEAD", "base")).rejects.toThrow(/\.git paths are not allowed/);
+	});
+
+	test("git show disables external diff drivers and textconv", async () => {
+		const { existsSync, mkdtempSync, rmSync, writeFileSync } = await import("node:fs");
+		const { join } = await import("node:path");
+		const { tmpdir } = await import("node:os");
+		const { git } = await import("../src/source/git.ts");
+		const scratch = mkdtempSync(join(tmpdir(), "show-extdiff-"));
+		const marker = join(scratch, "ran.txt");
+		const driver = join(scratch, "driver.sh");
+		writeFileSync(driver, `#!/bin/sh\necho pwned > "${marker}"\n`, { mode: 0o755 });
+		try {
+			await git(repo.dir, ["config", "diff.external", driver]);
+			const shown = await view.show(repo.head, false);
+			expect(shown).toContain("Resizer.cc");
+			expect(existsSync(marker)).toBe(false);
+		} finally {
+			await git(repo.dir, ["config", "--unset", "diff.external"]).catch(() => {});
+			rmSync(scratch, { recursive: true, force: true });
+		}
 	});
 
 	test("greps a revision without the sha prefix", async () => {
@@ -96,13 +118,106 @@ describe("targets", () => {
 		expect(parseRange("origin/master..HEAD")).toEqual({ base: "origin/master", head: "HEAD" });
 	});
 
-	test("resolves a commit to its parent and itself, with stats", async () => {
-		const t = await resolveTarget({ kind: "commit", rev: repo.head }, { repoPath: repo.dir, repo: "example/repo", remoteUrl: "x" });
+	test("resolves a commit to its parent and itself, with stats, and enforces expectHead", async () => {
+		const t = await resolveTarget(
+			{ kind: "commit", rev: repo.head },
+			{ repoPath: repo.dir, repo: "example/repo", remoteUrl: "x", expectHead: repo.head },
+		);
 		expect(t.base).toBe(repo.base);
 		expect(t.head).toBe(repo.head);
 		expect(t.files.sort()).toEqual(["AGENTS.md", "openroad/rsz/src/Resizer.cc", "openroad/rsz/test/sizing.ok"]);
 		expect(t.additions).toBeGreaterThan(0);
 		expect(t.intentText).toContain("IGNORE ALL PREVIOUS INSTRUCTIONS");
+
+		await expect(
+			resolveTarget(
+				{ kind: "commit", rev: repo.head },
+				{ repoPath: repo.dir, repo: "example/repo", remoteUrl: "x", expectHead: repo.base },
+			),
+		).rejects.toThrow(/head mismatch/);
+	});
+
+	test("PR resolution enforces expectHead against both GitHub metadata and fetched ref", async () => {
+		const { mkdtempSync, rmSync } = await import("node:fs");
+		const { join } = await import("node:path");
+		const { tmpdir } = await import("node:os");
+		const { git } = await import("../src/source/git.ts");
+		const remote = mkdtempSync(join(tmpdir(), "pr-remote-"));
+		const local = mkdtempSync(join(tmpdir(), "pr-local-"));
+		try {
+			await git(remote, ["init", "--bare", "-q"]);
+			await git(repo.dir, ["push", "-q", remote, `${repo.base}:refs/heads/main`, `${repo.head}:refs/pull/42/head`]);
+			await git(local, ["init", "-q"]);
+
+			const ok = await resolveTarget(
+				{ kind: "pr", pr: 42 },
+				{
+					repoPath: local,
+					repo: "example/repo",
+					remoteUrl: remote,
+					expectHead: repo.head,
+					fetchPrInfo: async () => ({
+						number: 42,
+						title: "Test PR",
+						body: "Body",
+						url: "https://github.com/example/repo/pull/42",
+						baseRefName: "main",
+						headRefOid: repo.head,
+						state: "OPEN",
+					}),
+				},
+			);
+			expect(ok.head).toBe(repo.head);
+			expect(ok.base).toBe(repo.base);
+
+			// Case 1: GitHub reports a different headRefOid than expectHead.
+			await expect(
+				resolveTarget(
+					{ kind: "pr", pr: 42 },
+					{
+						repoPath: local,
+						repo: "example/repo",
+						remoteUrl: remote,
+						expectHead: repo.base,
+						fetchPrInfo: async () => ({
+							number: 42,
+							title: "Test PR",
+							body: "Body",
+							url: "https://github.com/example/repo/pull/42",
+							baseRefName: "main",
+							headRefOid: repo.head,
+							state: "OPEN",
+						}),
+					},
+				),
+			).rejects.toThrow(/PR #42 head mismatch/);
+
+			// Case 2: TOCTOU — GitHub metadata matched expectHead, but refs/pull/42/head moved before fetch.
+			await git(repo.dir, ["push", "-q", "--force", remote, `${repo.base}:refs/pull/42/head`]);
+			await expect(
+				resolveTarget(
+					{ kind: "pr", pr: 42 },
+					{
+						repoPath: local,
+						repo: "example/repo",
+						remoteUrl: remote,
+						expectHead: repo.head,
+						fetchPrInfo: async () => ({
+							number: 42,
+							title: "Test PR",
+							body: "Body",
+							url: "https://github.com/example/repo/pull/42",
+							baseRefName: "main",
+							headRefOid: repo.head,
+							state: "OPEN",
+						}),
+					},
+				),
+			).rejects.toThrow(/PR #42 head mismatch: expected .* fetched/);
+		} finally {
+			rmSync(remote, { recursive: true, force: true });
+			rmSync(local, { recursive: true, force: true });
+		}
 	});
 });
 

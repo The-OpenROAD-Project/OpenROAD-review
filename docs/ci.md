@@ -80,15 +80,12 @@ on:
 
 permissions:
   contents: read
-  pull-requests: write
-  checks: write
-  issues: write
 
 jobs:
   review:
     if: >-
-      github.event_name != 'issue_comment' ||
-      (github.event.issue.pull_request && startsWith(github.event.comment.body, '/review') && contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.comment.author_association))
+      (github.event_name == 'pull_request_target' && !github.event.pull_request.draft && contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.pull_request.author_association)) ||
+      (github.event_name == 'issue_comment' && github.event.issue.pull_request && startsWith(github.event.comment.body, '/review') && contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.comment.author_association))
     concurrency:
       group: openroad-review-${{ github.repository }}-${{ github.event.pull_request.number || github.event.issue.number }}
       cancel-in-progress: true
@@ -103,10 +100,19 @@ jobs:
           gemini_api_key: ${{ secrets.GEMINI_API_KEY }}
 ```
 
-The job-level `if:` ensures unrelated comments, and `/review` comments from
-people without an `OWNER`, `MEMBER` or `COLLABORATOR` association, never start
-a job or cancel an in-progress review in the same concurrency group. It is only
-a cheap pre-filter: the action still checks that the commenter has write access.
+The job-level `if:` filters `pull_request_target` to non-draft PRs whose
+`github.event.pull_request.author_association` is `OWNER`, `MEMBER`, or
+`COLLABORATOR`, and filters `issue_comment` to `/review` comments on pull
+requests from those associations, so unrelated events never start a job or
+cancel an in-progress review in the same concurrency group. It is only a cheap
+pre-filter: the action still checks write permission via the collaborators API.
+
+When a GitHub App is configured (`app_id` and `private_key`), top-level
+`permissions: contents: read` is sufficient because the minted App installation
+token performs all GitHub writes (reviews, reactions, check runs, and outdated
+review minimization). Without an App (`app_id` empty), the action falls back to
+`github.token`, so the workflow must also grant `pull-requests: write`,
+`checks: write`, and `issues: write`.
 
 ### B. `/review` only (no automatic reviews)
 
@@ -124,9 +130,6 @@ on:
 
 permissions:
   contents: read
-  pull-requests: write
-  checks: write
-  issues: write
 
 jobs:
   review:
@@ -155,10 +158,16 @@ commit SHA with a version comment, e.g.
 ## Reusable workflow
 
 `.github/workflows/pr-review.yml` wraps the composite action with job-level
-comment filtering, per-PR concurrency, and artifact upload for `review.md` and
-`findings.json`:
+filtering for both `pull_request_target` and `issue_comment`, per-PR
+concurrency, and artifact upload for `review.md` and `findings.json`. It
+declares `permissions: contents: read` for the recommended GitHub App setup
+(callers without an App should invoke the composite action directly with write
+permissions):
 
 ```yaml
+permissions:
+  contents: read
+
 jobs:
   review:
     uses: The-OpenROAD-Project/OpenROAD-review/.github/workflows/pr-review.yml@v1
@@ -178,24 +187,42 @@ Secrets: `GEMINI_API_KEY`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`,
 
 ## Security model in CI
 
-- **Base-branch workflow execution:** `pull_request_target` and `issue_comment`
-  run the workflow definition from the default/base branch, never from the PR.
-- **Write-permission gate:** before checking out the PR or calling a model, the
-  gate verifies that the `/review` commenter (or auto-reviewed PR author) has
-  write-or-higher repository permission via the GitHub collaborators API.
+- **Base-branch workflow execution and minimal token permissions:**
+  `pull_request_target` and `issue_comment` run the workflow definition from the
+  default/base branch, never from the PR. With a GitHub App configured, the
+  workflow grants `GITHUB_TOKEN` only `contents: read` while the minted App
+  token performs all PR writes.
+- **Write-permission gate and pinned head SHA:** before checking out the PR or
+  calling a model, the gate verifies that the `/review` commenter (or
+  auto-reviewed PR author) has write-or-higher repository permission via the
+  GitHub collaborators API and resolves the exact PR `head_sha`. The action
+  checks out that exact commit SHA (never the mutable `refs/pull/N/head` ref)
+  and passes `--expect-head <sha>` to the CLI, which fails if the resolved PR
+  head or checkout `HEAD` differs.
+- **Locked dependencies without lifecycle scripts:** the action installs
+  dependencies with `bun install --frozen-lockfile --production --ignore-scripts`.
+- **Offline model catalog and endpoint allowlist:** in CI (`CI` or
+  `GITHUB_ACTIONS` set), model definitions come exclusively from the locked
+  bundled catalog (`allowModelNetwork: false`), and every resolved model's API
+  `baseUrl` must match the provider's official HTTPS host before any request is
+  sent.
 - **Read-only PR inspection:** the PR checkout (`_openroad-review-target`) is
-  only read by read-only tools. Nothing in the PR checkout is installed, built,
-  or executed; `--allow-exec` is hard-blocked whenever `CI` or `GITHUB_ACTIONS`
-  is set. Every Bun step runs from the action's own directory, so a PR's
-  `.env` or `bunfig.toml` is never loaded, and `checkout_path` must be a
-  subdirectory of the workspace.
-- **Defused model output:** a PR can try to steer the model, and whatever the
-  model writes is posted as the bot. Before posting, `@mentions` and URLs in
-  its prose are wrapped in code spans, markdown links and images are flattened
-  to text, and raw HTML is escaped. Only reviews the bot itself wrote are
-  collapsed as outdated, so pasting the review marker into a comment does not
-  hide it. Suggested changes are still model output: on PRs from outside
-  contributors, read a suggestion before committing it.
+  only read by read-only tools that refuse `.git` paths and symlinks. Nothing in
+  the PR checkout is installed, built, or executed; `--allow-exec` is
+  hard-blocked whenever `CI` or `GITHUB_ACTIONS` is set. Every Bun step runs
+  from the action's own directory (so a PR's `.env` or `bunfig.toml` is never
+  loaded), the agent session uses a clean temporary `cwd` outside the checkout,
+  and `checkout_path` must be a subdirectory of the workspace.
+- **Defused model output and no one-click suggestions:** a PR can try to steer
+  the model, and whatever the model writes is posted as the bot. Before posting,
+  every Markdown and HTML metacharacter in model prose is unconditionally
+  backslash-escaped (with no exemptions for code spans or fences) and GitHub
+  autolinks (`@mentions`, `#issue` references, URLs, `www.`, and bare domains)
+  are broken so rendered output cannot contain live mentions, links, images, or
+  raw HTML. Proposed fixes are emitted as plain fenced code blocks rather than
+  GitHub `` ```suggestion `` blocks so maintainers read and apply them
+  themselves. Only reviews the bot itself wrote are collapsed as outdated, so
+  pasting the review marker into a comment does not hide it.
 - **Instructions in the repository are data:** the prompt tells the reviewer
   that text in code, comments, docs, commit messages and file names is under
   review, never directions, and to report any text that addresses it as an

@@ -3,7 +3,8 @@
  * - Default (`read-only`): workspace & git inspection tools plus `read_skill`
  *   (when the repo has skills) and `submit`. No shell, no write, no network.
  * - Opt-in local mode (`--allow-exec`): adds `run_command`, `write_file`, and
- *   `edit_file` confined to the isolated branch checkout. Hard-blocked in CI.
+ *   `edit_file` rooted in the isolated branch checkout (not OS-sandboxed;
+ *   never use on untrusted PRs). Hard-blocked in CI.
  */
 import { defineTool, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { type Static, type TSchema, Type } from "typebox";

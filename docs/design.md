@@ -33,12 +33,13 @@ the user's working tree. In CI, `--checkout <dir>` reuses the workflow's
 existing checkout.
 
 By default the reviewer gets only read-only workspace/git tools. Opting into
-`--allow-exec` unlocks `run_command`, `write_file`, and `edit_file` inside the
-isolated checkout so a maintainer can verify subtle bugs with targeted tests or
-reproducers. Because automated PR runs face prompt-injection risk on untrusted
-code, `--allow-exec` is hard-blocked whenever `CI` or `GITHUB_ACTIONS` is set,
-and the prompt instructs the reviewer to avoid slow full builds/tests unless
-static reading cannot settle a question.
+`--allow-exec` unlocks `run_command` (with secret environment variables
+stripped), `write_file`, and `edit_file` rooted in the isolated checkout so a
+maintainer can verify subtle bugs with targeted tests or reproducers. Shell
+commands are not OS-sandboxed, so `--allow-exec` must never be used on untrusted
+PRs; it is hard-blocked whenever `CI` or `GITHUB_ACTIONS` is set, and the prompt
+instructs the reviewer to avoid slow full builds/tests unless static reading
+cannot settle a question.
 
 ## Untrusted text and trusted base docs
 

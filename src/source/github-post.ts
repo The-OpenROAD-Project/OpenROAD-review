@@ -109,54 +109,46 @@ function fence(content: string): string {
 	return "`".repeat(Math.max(3, longest + 1));
 }
 
-/** Inline-code span safe for content containing backticks. */
-function code(s: string): string {
-	const longest = Math.max(0, ...(s.match(/`+/g) ?? []).map((r) => r.length));
-	const ticks = "`".repeat(longest + 1);
-	return longest > 0 ? `${ticks} ${s} ${ticks}` : `${ticks}${s}${ticks}`;
+/** Safe hardcoded language tag for a file path (never returns `suggestion` or untrusted text). */
+function codeLang(file?: string): string {
+	if (!file) return "";
+	if (/\.(cc|cpp|cxx|h|hh|hpp|c)$/.test(file)) return "cpp";
+	if (/\.(ts|tsx|mts|cts)$/.test(file)) return "ts";
+	if (/\.(js|jsx|mjs|cjs)$/.test(file)) return "js";
+	if (file.endsWith(".py")) return "python";
+	if (file.endsWith(".rs")) return "rust";
+	if (file.endsWith(".go")) return "go";
+	if (file.endsWith(".tcl")) return "tcl";
+	if (file.endsWith(".sh")) return "sh";
+	return "";
 }
 
-const PROSE_HAZARD =
-	/(!?\[([^\]\n]*)\]\(([^)\s]*)[^)\n]*\))|(\bhttps?:\/\/[^\s<>()`]+)|((?<![\w@/.`-])@[A-Za-z0-9][A-Za-z0-9-]*(?:\/[A-Za-z0-9_.-]+)?)|(<)/g;
-
-function neutralizeSegment(s: string): string {
-	return s.replace(PROSE_HAZARD, (_m, link, text, url, bare, mention) => {
-		if (link) return `${text}${url ? ` (${code(url)})` : ""}`;
-		if (bare) return code(bare);
-		if (mention) return code(mention);
-		return "&lt;";
-	});
+/** Inline-code span safe for content containing backticks or line breaks. */
+function code(s: string): string {
+	const clean = s.replace(/[\r\n]+/g, " ");
+	const longest = Math.max(0, ...(clean.match(/`+/g) ?? []).map((r) => r.length));
+	const ticks = "`".repeat(longest + 1);
+	return longest > 0 ? `${ticks} ${clean} ${ticks}` : `${ticks}${clean}${ticks}`;
 }
 
 /**
- * Model-written prose is posted as the bot, and a PR can steer the model. Keep
- * it from pinging people, rendering links or images, or injecting HTML: wrap
- * @mentions and URLs in code spans, flatten markdown links, and escape '<'.
- * Code spans and fenced blocks are left as they are; GitHub renders them inert.
+ * Model-written prose is posted as the bot, and a PR can steer the model.
+ * Unconditionally escape every Markdown/HTML syntax character (no exemptions
+ * for code spans or fences) and break GitHub autolinks (@mentions, #issue refs,
+ * URLs, www. and bare domains) so rendered output cannot contain live mentions,
+ * links, images, or raw HTML.
  */
 export function neutralizeProse(md: string): string {
-	const out: string[] = [];
-	let fenceMarker: string | undefined;
-	for (const line of md.split("\n")) {
-		const open = line.match(/^\s*(`{3,}|~{3,})/);
-		if (fenceMarker) {
-			out.push(line);
-			if (open && open[1]!.startsWith(fenceMarker[0]!) && open[1]!.length >= fenceMarker.length) fenceMarker = undefined;
-			continue;
-		}
-		if (open) {
-			fenceMarker = open[1];
-			out.push(line);
-			continue;
-		}
-		out.push(
-			line
-				.split(/(`+[^`]*?`+)/)
-				.map((seg, i) => (i % 2 === 1 ? seg : neutralizeSegment(seg)))
-				.join(""),
-		);
-	}
-	return out.join("\n");
+	return md
+		.replace(/[\\`@[\]<>!*_~|#&]/g, (ch) => {
+			// GitHub's @mention, mailto:, and #issue linkifiers run after CommonMark
+			// unescapes `\@` / `\#`, so insert a zero-width space too.
+			if (ch === "@" || ch === "#") return `\\${ch}\u200b`;
+			return `\\${ch}`;
+		})
+		.replace(/\b(https?|ftp|mailto|xmpp):/gi, "$1\\:\u200b")
+		.replace(/:\/\//g, "\\:\u200b//")
+		.replace(/(?<=[A-Za-z0-9-])\.(?=[A-Za-z0-9-])/g, "\\.\u200b");
 }
 
 function neutralizeFinding(f: Finding): Finding {
@@ -170,13 +162,16 @@ function neutralizeFinding(f: Finding): Finding {
 }
 
 function escapeTableCell(s: string): string {
-	return s.replace(/\|/g, "\\|").replace(/\r?\n/g, " ");
+	// Only escape unescaped pipes (preceded by an even number of backslashes) so
+	// already-escaped `\|` from `neutralizeProse` does not turn into `\\|`.
+	return s.replace(/((?:^|[^\\])(?:\\\\)*)\|/g, "$1\\|").replace(/\r?\n/g, " ");
 }
 
 function formatFindingBody(f: Finding, opts: { suggestion: boolean; footer?: string }): string {
+	const title = f.title.replace(/\r?\n+/g, " ");
 	const parts = [
 		`> [!${alertType(f)}]`,
-		`> **${severityLabel(f)}** — ${f.title}`,
+		`> **${severityLabel(f)}** — ${title}`,
 		"",
 		`- **Trigger:** ${f.trigger}`,
 		`- **Impact:** ${f.consequence}`,
@@ -184,7 +179,8 @@ function formatFindingBody(f: Finding, opts: { suggestion: boolean; footer?: str
 	if (opts.suggestion && f.suggestion !== undefined) {
 		const text = f.suggestion.replace(/\n$/, "");
 		const fc = fence(text);
-		parts.push("", `${fc}suggestion`, text, fc);
+		const lang = codeLang(f.locations[0]?.file);
+		parts.push("", "**Proposed fix** _(read before applying)_:", "", `${fc}${lang}`, text, fc);
 	}
 	parts.push("", "<details><summary>Proof</summary>", "", f.proof.trim(), "", "</details>");
 	if (f.locations.length > 1) {

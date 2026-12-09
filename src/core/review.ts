@@ -50,6 +50,8 @@ export interface ReviewInput {
 	engine?: EngineName;
 	/** Existing checkout directory (e.g. from CI). When omitted, creates a temp detached worktree. */
 	checkoutDir?: string;
+	/** When set, existing checkout's HEAD must match this exact commit SHA. */
+	expectHead?: string;
 	/** Opt-in local mode: enables shell execution and file edits inside the isolated checkout. Blocked in CI. */
 	allowExec?: boolean;
 	/** Load in-repo docs/skills from `head` instead of `base`. Default false (base only, safe against PR prompt injection). */
@@ -99,6 +101,7 @@ export async function review(input: ReviewInput): Promise<ReviewOutput> {
 		base: input.target.base,
 		head: input.target.head,
 		checkoutDir: input.checkoutDir,
+		expectHead: input.expectHead,
 	});
 	const engine: Engine =
 		engineName === "agy"
@@ -199,7 +202,6 @@ async function reviewWith(
 				change,
 			].join("\n\n"),
 			tools,
-			cwd: workspace.workDir,
 			output: SoloOutput,
 			outputDescription:
 				profile && profile.hygieneChecks.length > 0

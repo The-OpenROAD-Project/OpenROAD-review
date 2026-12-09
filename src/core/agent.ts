@@ -5,7 +5,8 @@
  * (one SDK session per stage, our read-only git tools, a `submit` tool) is the
  * one implementation.
  */
-import { homedir } from "node:os";
+import { mkdtempSync, rmSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import {
 	createAgentSession,
@@ -18,7 +19,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import type { Static, TSchema } from "typebox";
 import type { EngineName, StageUsage } from "./schema.ts";
-import { submitTool } from "./tools.ts";
+import { isCiEnvironment, submitTool } from "./tools.ts";
 
 export type ThinkingLevel = "off" | "low" | "medium" | "high";
 
@@ -34,8 +35,6 @@ export interface StageSpec<S extends TSchema> {
 	task: string;
 	/** The tools the stage's agent may call. */
 	tools: ToolDefinition[];
-	/** Working directory for the session. */
-	cwd?: string;
 	output: S;
 	outputDescription: string;
 	check?: (value: Static<S>) => string | undefined;
@@ -67,17 +66,61 @@ export interface Engine {
 export const OPENROAD_REVIEW_HOME =
 	process.env.OPENROAD_REVIEW_HOME ?? join(homedir(), ".openroad-review");
 
+/** Official API endpoint hosts allowed per provider, preventing a compromised catalog from redirecting API keys. */
+export const ALLOWED_MODEL_HOSTS: Readonly<Record<string, readonly string[]>> = {
+	google: ["generativelanguage.googleapis.com"],
+	anthropic: ["api.anthropic.com"],
+	openai: ["api.openai.com"],
+	"openai-codex": ["chatgpt.com"],
+};
+
+/** Returns false in CI so model definitions come only from the locked bundled catalog. */
+export function isModelNetworkAllowed(env: NodeJS.ProcessEnv = process.env): boolean {
+	return !isCiEnvironment(env);
+}
+
+/** Refuses any resolved model whose API endpoint is not an official HTTPS host for its provider. */
+export function assertAllowedModelEndpoint(
+	model: { provider: string; id: string; api?: string; baseUrl?: string },
+	opts: { allowFaux?: boolean } = {},
+): void {
+	if (opts.allowFaux && model.provider === "faux" && model.api?.startsWith("faux:") && model.baseUrl === "http://localhost:0") {
+		return;
+	}
+	const allowed = ALLOWED_MODEL_HOSTS[model.provider];
+	if (!allowed) {
+		throw new Error(
+			`Refusing model ${model.provider}/${model.id}: provider "${model.provider}" is not on the official endpoint allowlist (${Object.keys(ALLOWED_MODEL_HOSTS).join(", ")}).`,
+		);
+	}
+	if (!model.baseUrl) {
+		throw new Error(`Refusing model ${model.provider}/${model.id}: missing API baseUrl.`);
+	}
+	let url: URL;
+	try {
+		url = new URL(model.baseUrl);
+	} catch {
+		throw new Error(`Refusing model ${model.provider}/${model.id}: invalid API baseUrl "${model.baseUrl}".`);
+	}
+	const host = url.hostname.toLowerCase();
+	if (url.protocol !== "https:" || url.username !== "" || url.password !== "" || url.port !== "" || !allowed.includes(host)) {
+		throw new Error(
+			`Refusing model ${model.provider}/${model.id}: endpoint "${model.baseUrl}" is not an allowed ${model.provider} host (${allowed.join(", ")}).`,
+		);
+	}
+}
+
 let runtime: Promise<ModelRuntime> | undefined;
+let customRuntime = false;
 
 /** One model runtime per process, isolated from the user's own pi config. */
 export function modelRuntime(): Promise<ModelRuntime> {
 	runtime ??= (async () => {
 		const piDir = join(OPENROAD_REVIEW_HOME, "pi");
-		// The bundled catalog lags new models (gemini-4-neon is only in the online one), so refresh it.
 		const rt = await ModelRuntime.create({
 			authPath: join(piDir, "auth.json"),
 			modelsPath: join(piDir, "models.json"),
-			allowModelNetwork: true,
+			allowModelNetwork: isModelNetworkAllowed(),
 		});
 		const keys: Record<string, string | undefined> = {
 			google: process.env.GEMINI_API_KEY,
@@ -92,6 +135,7 @@ export function modelRuntime(): Promise<ModelRuntime> {
 
 /** Lets tests swap in a runtime with a fake provider. */
 export function setModelRuntime(rt: ModelRuntime): void {
+	customRuntime = true;
 	runtime = Promise.resolve(rt);
 }
 
@@ -101,6 +145,7 @@ export async function resolveModel(ref: string) {
 	const rt = await modelRuntime();
 	const model = rt.getModel(ref.slice(0, slash), ref.slice(slash + 1));
 	if (!model) throw new Error(`unknown model ${ref}`);
+	assertAllowedModelEndpoint(model, { allowFaux: customRuntime });
 	return { rt, model };
 }
 
@@ -192,53 +237,59 @@ export async function runPiStage<S extends TSchema>(spec: StageSpec<S>, onEvent?
 	onEvent?.({ type: "start", stage: spec.name });
 	try {
 		const { rt, model } = await resolveModel(spec.model.model);
-		const cwd = spec.cwd ?? join(OPENROAD_REVIEW_HOME, "work");
-		const { session } = await createAgentSession({
-			cwd,
-			agentDir: join(OPENROAD_REVIEW_HOME, "pi"),
-			model,
-			thinkingLevel: spec.model.thinking,
-			modelRuntime: rt,
-			resourceLoader: loader(spec.system),
-			tools: tools.map((t) => t.name),
-			customTools: tools,
-			sessionManager: SessionManager.inMemory(cwd),
-			settingsManager: SettingsManager.inMemory({
-				compaction: { enabled: true },
-				// Provider overload (e.g. Gemini 503 "high demand") can last minutes;
-				// back off (pi caps each delay at a minute) instead of giving up.
-				retry: { enabled: true, maxRetries: 8, baseDelayMs: 5000 },
-			}),
-		});
+		// Always give the agent session a clean empty temp directory (never the
+		// untrusted PR checkout) so the SDK cannot pick up repo-controlled config.
+		const cwd = mkdtempSync(join(tmpdir(), "openroad-review-session-"));
 		try {
-			session.subscribe((event) => {
-				if (event.type === "tool_execution_start") {
-					usage.tools[event.toolName] = (usage.tools[event.toolName] ?? 0) + 1;
-					onEvent?.({ type: "tool", stage: spec.name, tool: event.toolName });
-				}
+			const { session } = await createAgentSession({
+				cwd,
+				agentDir: join(OPENROAD_REVIEW_HOME, "pi"),
+				model,
+				thinkingLevel: spec.model.thinking,
+				modelRuntime: rt,
+				resourceLoader: loader(spec.system),
+				tools: tools.map((t) => t.name),
+				customTools: tools,
+				sessionManager: SessionManager.inMemory(cwd),
+				settingsManager: SettingsManager.inMemory({
+					compaction: { enabled: true },
+					// Provider overload (e.g. Gemini 503 "high demand") can last minutes;
+					// back off (pi caps each delay at a minute) instead of giving up.
+					retry: { enabled: true, maxRetries: 8, baseDelayMs: 5000 },
+				}),
 			});
-			await session.prompt(spec.task);
-			for (let i = 0; i < NUDGES && submit.result() === undefined; i++)
-				await session.prompt("You have not called `submit` yet. Call `submit` now with your final result.");
-			const stats = session.getSessionStats();
-			usage.input_tokens = stats.tokens.input;
-			usage.output_tokens = stats.tokens.output;
-			usage.cache_read_tokens = stats.tokens.cacheRead;
-			usage.tool_calls = stats.toolCalls;
-			transcript = session.messages as unknown[];
-			for (const m of transcript as { role?: string; usage?: { reasoning?: number } }[])
-				if (m.role === "assistant") usage.thinking_tokens += m.usage?.reasoning ?? 0;
-			usage.cost_usd = listCost(model.cost, usage);
-			if (submit.result() === undefined) {
-				const lastError = (transcript as { role?: string; stopReason?: string; errorMessage?: string }[])
-					.filter((m) => m.role === "assistant" && m.stopReason === "error" && m.errorMessage)
-					.at(-1)?.errorMessage;
-				usage.error = lastError
-					? `stage ended without a valid submit; last model error: ${lastError.replace(/\s+/g, " ").slice(0, 300)}`
-					: "stage ended without a valid submit";
+			try {
+				session.subscribe((event) => {
+					if (event.type === "tool_execution_start") {
+						usage.tools[event.toolName] = (usage.tools[event.toolName] ?? 0) + 1;
+						onEvent?.({ type: "tool", stage: spec.name, tool: event.toolName });
+					}
+				});
+				await session.prompt(spec.task);
+				for (let i = 0; i < NUDGES && submit.result() === undefined; i++)
+					await session.prompt("You have not called `submit` yet. Call `submit` now with your final result.");
+				const stats = session.getSessionStats();
+				usage.input_tokens = stats.tokens.input;
+				usage.output_tokens = stats.tokens.output;
+				usage.cache_read_tokens = stats.tokens.cacheRead;
+				usage.tool_calls = stats.toolCalls;
+				transcript = session.messages as unknown[];
+				for (const m of transcript as { role?: string; usage?: { reasoning?: number } }[])
+					if (m.role === "assistant") usage.thinking_tokens += m.usage?.reasoning ?? 0;
+				usage.cost_usd = listCost(model.cost, usage);
+				if (submit.result() === undefined) {
+					const lastError = (transcript as { role?: string; stopReason?: string; errorMessage?: string }[])
+						.filter((m) => m.role === "assistant" && m.stopReason === "error" && m.errorMessage)
+						.at(-1)?.errorMessage;
+					usage.error = lastError
+						? `stage ended without a valid submit; last model error: ${lastError.replace(/\s+/g, " ").slice(0, 300)}`
+						: "stage ended without a valid submit";
+				}
+			} finally {
+				session.dispose();
 			}
 		} finally {
-			session.dispose();
+			rmSync(cwd, { recursive: true, force: true });
 		}
 	} catch (err) {
 		usage.error = err instanceof Error ? err.message : String(err);

@@ -95,7 +95,7 @@ runs:
     - name: Install OpenROAD-review dependencies
       shell: bash
       working-directory: ${{ github.action_path }}
-      run: bun install --frozen-lockfile --production
+      run: bun install --frozen-lockfile --production --ignore-scripts
 
     - name: Create GitHub App token
       id: app-token
@@ -123,7 +123,7 @@ runs:
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         repository: ${{ github.repository }}
-        ref: refs/pull/${{ steps.gate.outputs.pr_number }}/head
+        ref: ${{ steps.gate.outputs.head_sha }}
         fetch-depth: 0
         path: _openroad-review-target
         token: ${{ steps.app-token.outputs.token || inputs.github_token }}
@@ -145,6 +145,7 @@ runs:
         OPENROAD_REVIEW_HOME: ${{ runner.temp }}/openroad-review
         ACTION_PATH: ${{ github.action_path }}
         PR_NUMBER: ${{ steps.gate.outputs.pr_number }}
+        HEAD_SHA: ${{ steps.gate.outputs.head_sha }}
         INPUT_CHECKOUT_PATH: ${{ inputs.checkout_path }}
         INPUT_MODEL: ${{ inputs.model }}
         INPUT_THINKING: ${{ inputs.thinking }}
@@ -155,6 +156,10 @@ runs:
       working-directory: ${{ github.action_path }}
       run: |
         set -euo pipefail
+        if [ -z "${HEAD_SHA}" ]; then
+          echo "::error::gate step did not output head_sha"
+          exit 1
+        fi
         checkout_rel="${INPUT_CHECKOUT_PATH:-_openroad-review-target}"
         checkout_dir="$(realpath -m "${GITHUB_WORKSPACE}/${checkout_rel}")"
         case "${checkout_dir}" in
@@ -164,6 +169,7 @@ runs:
         args=(
           "${PR_NUMBER}"
           "--checkout" "${checkout_dir}"
+          "--expect-head" "${HEAD_SHA}"
           "--model" "${INPUT_MODEL}"
           "--thinking" "${INPUT_THINKING}"
         )

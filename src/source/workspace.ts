@@ -7,17 +7,52 @@
  * - CI runs (`checkoutDir`): operates directly on an existing checkout without
  *   creating or removing a worktree.
  *
- * All filesystem writes and commands (enabled only under local `--allow-exec`)
- * are confined to `workDir`.
+ * Direct file writes/edits (enabled only under local `--allow-exec`) are
+ * restricted to `workDir`, and `runCommand` spawns with `cwd: workDir` and a
+ * secret-stripped environment, but shell commands are not OS-sandboxed: do not
+ * use `--allow-exec` on untrusted PRs.
  */
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+	existsSync,
+	lstatSync,
+	mkdirSync,
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	realpathSync,
+	rmSync,
+	statSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, relative, resolve, sep } from "node:path";
-import { git } from "./git.ts";
-import { MAX_OUTPUT_CHARS, MAX_READ_LINES, normalizePath, RepoView, type Side, truncate } from "./repo-view.ts";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { git, revParse } from "./git.ts";
+import {
+	hasGitPathComponent,
+	MAX_OUTPUT_CHARS,
+	MAX_READ_LINES,
+	normalizePath,
+	RepoView,
+	type Side,
+	truncate,
+} from "./repo-view.ts";
 
 export const DEFAULT_CMD_TIMEOUT_MS = 60_000;
 export const MAX_CMD_TIMEOUT_MS = 300_000;
+
+const SECRET_ENV_PATTERN =
+	/(?:KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL)|^(?:GH_|GITHUB_TOKEN$|GEMINI_|ANTHROPIC_|OPENAI_)/i;
+
+/** Strips credentials, tokens, and provider API keys before spawning a local `--allow-exec` command. */
+export function sanitizeCommandEnv(env: NodeJS.ProcessEnv = process.env): Record<string, string> {
+	const clean: Record<string, string> = {};
+	for (const [k, v] of Object.entries(env)) {
+		if (v === undefined) continue;
+		if (SECRET_ENV_PATTERN.test(k)) continue;
+		clean[k] = v;
+	}
+	return clean;
+}
 
 export interface WorkspaceOptions {
 	repoPath: string;
@@ -25,6 +60,8 @@ export interface WorkspaceOptions {
 	head: string;
 	/** Existing checkout directory (e.g. from CI). When set, no temp worktree is created. */
 	checkoutDir?: string;
+	/** When set, existing checkout's HEAD must match this exact commit SHA. */
+	expectHead?: string;
 }
 
 export class Workspace {
@@ -47,6 +84,13 @@ export class Workspace {
 		if (opts.checkoutDir) {
 			const abs = resolve(opts.checkoutDir);
 			if (!existsSync(abs)) throw new Error(`checkout directory does not exist: ${abs}`);
+			if (opts.expectHead) {
+				const expected = opts.expectHead.trim().toLowerCase();
+				const actual = (await revParse(abs, "HEAD")).toLowerCase();
+				if (actual !== expected) {
+					throw new Error(`checkout HEAD (${actual}) does not match expected head (${expected}) in ${abs}`);
+				}
+			}
 			return new Workspace(opts.repoPath, abs, opts.base, opts.head, false);
 		}
 		const tempRoot = mkdtempSync(join(tmpdir(), "openroad-review-wt-"));
@@ -66,30 +110,58 @@ export class Workspace {
 		if (this.tempRoot) rmSync(this.tempRoot, { recursive: true, force: true });
 	}
 
-	/** Resolves a repo-relative path inside `workDir`, rejecting traversal and symlink escapes. */
+	/**
+	 * Resolves a repo-relative path inside `workDir`, rejecting traversal and
+	 * any symlink (including dangling symlinks) on every path component.
+	 */
 	safePath(rawPath: string): { rel: string; abs: string } {
 		const rel = normalizePath(rawPath);
-		const abs = resolve(this.workDir, rel);
 		const checkRoot = (target: string) => {
 			const diff = relative(this.realWorkDir, target);
-			if (diff.startsWith("..") || diff === ".." || (sep !== "/" && diff.includes("..\\"))) {
+			if (diff.startsWith("..") || diff === ".." || isAbsolute(diff) || (sep !== "/" && diff.includes("..\\"))) {
 				throw new Error(`path escapes workspace: ${rawPath}`);
 			}
 		};
-		// Check the deepest existing ancestor via realpathSync so symlinks cannot escape workDir.
-		let probe = abs;
-		while (!existsSync(probe)) {
-			const parent = dirname(probe);
-			if (parent === probe) break;
-			probe = parent;
+		const absReal = resolve(this.realWorkDir, rel);
+		checkRoot(absReal);
+		if (rel !== "") {
+			let current = this.realWorkDir;
+			for (const part of rel.split("/")) {
+				current = join(current, part);
+				let lst;
+				try {
+					lst = lstatSync(current);
+				} catch (err) {
+					const code = (err as NodeJS.ErrnoException).code;
+					if (code === "ENOENT" || code === "ENOTDIR") break;
+					throw err;
+				}
+				if (lst.isSymbolicLink()) {
+					throw new Error(`refusing symlink in workspace path: ${rawPath}`);
+				}
+			}
 		}
-		if (existsSync(probe)) checkRoot(realpathSync(probe));
-		else checkRoot(abs);
-		return { rel, abs };
+		let probe = absReal;
+		while (true) {
+			try {
+				lstatSync(probe);
+				checkRoot(realpathSync(probe));
+				break;
+			} catch (err) {
+				const code = (err as NodeJS.ErrnoException).code;
+				if (code !== "ENOENT" && code !== "ENOTDIR") throw err;
+				const parent = dirname(probe);
+				if (parent === probe) break;
+				probe = parent;
+			}
+		}
+		return { rel, abs: resolve(this.workDir, rel) };
 	}
 
 	/** Reads a file at `head` (from the checked-out workspace) or `base` (from git objects). */
 	async readFile(rawPath: string, side: Side, start = 1, end?: number): Promise<string> {
+		const normalized = normalizePath(rawPath);
+		if (hasGitPathComponent(normalized)) throw new Error(`refusing to read ${normalized}: .git paths are not allowed`);
 		if (side === "base") return this.view.readFile(rawPath, "base", start, end);
 		const { rel, abs } = this.safePath(rawPath);
 		if (!existsSync(abs)) {
@@ -115,6 +187,8 @@ export class Workspace {
 
 	/** Lists a directory at `head` (from the checked-out workspace) or `base` (from git objects). */
 	async listDir(rawPath: string, side: Side): Promise<string> {
+		const normalized = normalizePath(rawPath);
+		if (hasGitPathComponent(normalized)) throw new Error(`refusing to list ${normalized}: .git paths are not allowed`);
 		if (side === "base") return this.view.listDir(rawPath, "base");
 		const { rel, abs } = this.safePath(rawPath);
 		if (!existsSync(abs) || !statSync(abs).isDirectory()) return this.view.listDir(rawPath, "head");
@@ -127,8 +201,9 @@ export class Workspace {
 
 	/** Writes a file inside `workDir` (local `--allow-exec` only). */
 	writeFile(rawPath: string, content: string): string {
+		const normalized = normalizePath(rawPath);
+		if (normalized === "" || hasGitPathComponent(normalized)) throw new Error(`refusing to write ${normalized}`);
 		const { rel, abs } = this.safePath(rawPath);
-		if (rel === "" || rel === ".git" || rel.startsWith(".git/")) throw new Error(`refusing to write ${rel}`);
 		mkdirSync(dirname(abs), { recursive: true });
 		writeFileSync(abs, content, "utf8");
 		return `Wrote ${rel} (${content.length} chars).`;
@@ -136,8 +211,9 @@ export class Workspace {
 
 	/** Replaces an exact substring in a file inside `workDir` (local `--allow-exec` only). */
 	editFile(rawPath: string, oldString: string, newString: string): string {
+		const normalized = normalizePath(rawPath);
+		if (normalized === "" || hasGitPathComponent(normalized)) throw new Error(`refusing to edit ${normalized}`);
 		const { rel, abs } = this.safePath(rawPath);
-		if (rel === "" || rel === ".git" || rel.startsWith(".git/")) throw new Error(`refusing to edit ${rel}`);
 		if (!existsSync(abs)) return `No file ${rel} in workspace.`;
 		const current = readFileSync(abs, "utf8");
 		const first = current.indexOf(oldString);
@@ -148,12 +224,13 @@ export class Workspace {
 		return `Edited ${rel}.`;
 	}
 
-	/** Runs a command inside `workDir` with a hard timeout (local `--allow-exec` only). */
+	/** Runs a command inside `workDir` with a secret-stripped env and hard timeout (local `--allow-exec` only). */
 	async runCommand(command: string, timeoutMs = DEFAULT_CMD_TIMEOUT_MS): Promise<string> {
 		const ms = Math.max(1_000, Math.min(timeoutMs, MAX_CMD_TIMEOUT_MS));
 		const shell = process.platform === "win32" ? ["cmd", "/c", command] : ["sh", "-c", command];
 		const proc = Bun.spawn(shell, {
 			cwd: this.workDir,
+			env: sanitizeCommandEnv(),
 			stdout: "pipe",
 			stderr: "pipe",
 			stdin: "ignore",

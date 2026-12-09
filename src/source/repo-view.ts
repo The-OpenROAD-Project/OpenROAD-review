@@ -35,6 +35,10 @@ export function truncate(text: string, limit = MAX_OUTPUT_CHARS): string {
 	return `${cut}\n[… output truncated after ${lines} lines (${text.length} chars total); narrow the query]`;
 }
 
+export function hasGitPathComponent(path: string): boolean {
+	return path.split("/").some((part) => part.toLowerCase() === ".git");
+}
+
 export function normalizePath(path: string): string {
 	let p = path.trim().replaceAll("\\", "/");
 	while (p.startsWith("./")) p = p.slice(2);
@@ -114,6 +118,7 @@ export class RepoView {
 	/** File content at a side, as numbered lines. */
 	async readFile(rawPath: string, side: Side, start = 1, end?: number): Promise<string> {
 		const path = normalizePath(rawPath);
+		if (hasGitPathComponent(path)) throw new Error(`refusing to read ${path}: .git paths are not allowed`);
 		const rev = this.sha(side);
 		const sub = await this.submoduleFor(rev, path);
 		let text: string;
@@ -217,7 +222,7 @@ export class RepoView {
 
 	/** Diff from base to head, optionally for one path. */
 	async diff(rawPath?: string, exclude: string[] = []): Promise<string> {
-		const args = ["diff", "--no-color", "--no-ext-diff", "-U5", this.base, this.head, "--"];
+		const args = ["diff", "--no-color", "--no-ext-diff", "--no-textconv", "-U5", this.base, this.head, "--"];
 		if (rawPath) args.push(normalizePath(rawPath));
 		else for (const ex of exclude) args.push(`:(exclude,glob)${ex}`);
 		return git(this.repoPath, args);
@@ -273,7 +278,7 @@ export class RepoView {
 		if (!(await hasCommit(this.repoPath, spec))) return `Unknown commit ${spec}.`;
 		const inBase = await isAncestor(this.repoPath, spec, this.base);
 		const format = inBase || showPrMessages ? "commit %H%nAuthor: %an%nDate:   %ad%n%n%B" : "commit %H%nAuthor: %an%nDate:   %ad%n%n[message hidden: commits in this change are reviewed by their code]";
-		const res = await gitRaw(this.repoPath, ["show", "--no-color", "--date=short", "--stat", "-p", `--format=${format}`, "--end-of-options", spec]);
+		const res = await gitRaw(this.repoPath, ["show", "--no-color", "--no-ext-diff", "--no-textconv", "--date=short", "--stat", "-p", `--format=${format}`, "--end-of-options", spec]);
 		return res.code === 0 ? truncate(res.stdout) : `git show failed: ${res.stderr.trim()}`;
 	}
 }

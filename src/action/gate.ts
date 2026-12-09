@@ -258,7 +258,10 @@ export async function runGate(opts: RunGateOptions = {}): Promise<GateResult> {
 		return writeSkip(`pull request #${decision.prNumber} is ${pr.state}`);
 	}
 
-	const headSha = pr.head.sha;
+	const headSha = pr.head?.sha?.trim();
+	if (!headSha) {
+		throw new Error(`PR #${decision.prNumber} response did not include head.sha`);
+	}
 
 	if (decision.commentId !== undefined) {
 		try {

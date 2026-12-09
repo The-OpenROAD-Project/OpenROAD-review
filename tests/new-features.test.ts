@@ -1,13 +1,16 @@
 import { describe, expect, test } from "bun:test";
-import { existsSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { ModelRuntime } from "@earendil-works/pi-coding-agent";
+import { assertAllowedModelEndpoint, isModelNetworkAllowed } from "../src/core/agent.ts";
 import { isAllowedGitCommand } from "../src/core/agy-git.ts";
 import type { RunResult } from "../src/core/schema.ts";
 import { assertLocalExecAllowed, isCiEnvironment } from "../src/core/tools.ts";
 import { buildReviewPayload, neutralizeProse, parseDiffHeadLines, REVIEW_MARKER } from "../src/source/github-post.ts";
 import { discoverRepoContext, parseGitHubRepo } from "../src/source/repo-context.ts";
 import { RepoView } from "../src/source/repo-view.ts";
-import { Workspace } from "../src/source/workspace.ts";
+import { sanitizeCommandEnv, Workspace } from "../src/source/workspace.ts";
 import { makeRepo } from "./helpers.ts";
 
 describe("Workspace", () => {
@@ -39,12 +42,179 @@ describe("Workspace", () => {
 		expect(existsSync(workDir)).toBe(false);
 	});
 
-	test("uses an existing checkout directory without deleting it on dispose", async () => {
+	test("uses an existing checkout directory without deleting it on dispose and enforces expectHead", async () => {
 		const repo = await makeRepo();
-		const ws = await Workspace.create({ repoPath: repo.dir, base: repo.base, head: repo.head, checkoutDir: repo.dir });
+		const ws = await Workspace.create({
+			repoPath: repo.dir,
+			base: repo.base,
+			head: repo.head,
+			checkoutDir: repo.dir,
+			expectHead: repo.head,
+		});
 		expect(ws.workDir).toBe(repo.dir);
 		await ws.dispose();
 		expect(existsSync(repo.dir)).toBe(true);
+
+		await expect(
+			Workspace.create({
+				repoPath: repo.dir,
+				base: repo.base,
+				head: repo.head,
+				checkoutDir: repo.dir,
+				expectHead: repo.base,
+			}),
+		).rejects.toThrow(/checkout HEAD .* does not match expected head/);
+	});
+
+	test("refuses dangling and existing symlinks on every path component", async () => {
+		const repo = await makeRepo();
+		const outside = mkdtempSync(join(tmpdir(), "or-outside-"));
+		const ws = await Workspace.create({ repoPath: repo.dir, base: repo.base, head: repo.head });
+		try {
+			const outsideFile = join(outside, "escaped.txt");
+			symlinkSync(outsideFile, join(ws.workDir, "dangling.txt"));
+			expect(() => ws.safePath("dangling.txt")).toThrow(/refusing symlink/);
+			expect(() => ws.writeFile("dangling.txt", "pwned")).toThrow(/refusing symlink/);
+			expect(existsSync(outsideFile)).toBe(false);
+
+			const outsideDir = join(outside, "dir");
+			mkdirSync(outsideDir);
+			symlinkSync(outsideDir, join(ws.workDir, "dirlink"));
+			expect(() => ws.writeFile("dirlink/nested.txt", "pwned")).toThrow(/refusing symlink/);
+			expect(existsSync(join(outsideDir, "nested.txt"))).toBe(false);
+
+			// Dangling directory symlink too
+			const danglingDir = join(outside, "nonexistent-dir");
+			symlinkSync(danglingDir, join(ws.workDir, "dangling-dir"));
+			expect(() => ws.writeFile("dangling-dir/sub/file.txt", "pwned")).toThrow(/refusing symlink/);
+			expect(existsSync(danglingDir)).toBe(false);
+		} finally {
+			await ws.dispose();
+			rmSync(outside, { recursive: true, force: true });
+		}
+	});
+
+	test("refuses .git paths at any depth for read, list, write, and edit", async () => {
+		const repo = await makeRepo();
+		const ws = await Workspace.create({ repoPath: repo.dir, base: repo.base, head: repo.head });
+		try {
+			await expect(ws.readFile(".git/config", "head")).rejects.toThrow(/\.git paths are not allowed/);
+			await expect(ws.readFile(".git/HEAD", "base")).rejects.toThrow(/\.git paths are not allowed/);
+			await expect(ws.readFile("sub/.git/config", "head")).rejects.toThrow(/\.git paths are not allowed/);
+			await expect(ws.readFile("a/b/.git/hooks/pre-commit", "head")).rejects.toThrow(/\.git paths are not allowed/);
+			await expect(ws.readFile(".GIT/config", "head")).rejects.toThrow(/\.git paths are not allowed/);
+			await expect(ws.listDir(".git", "head")).rejects.toThrow(/\.git paths are not allowed/);
+			expect(() => ws.writeFile("sub/.git/config", "bad")).toThrow(/refusing to write/);
+			expect(() => ws.editFile("sub/.git/config", "a", "b")).toThrow(/refusing to edit/);
+		} finally {
+			await ws.dispose();
+		}
+	});
+
+	test("strips secret environment variables in sanitizeCommandEnv and runCommand", async () => {
+		const clean = sanitizeCommandEnv({
+			PATH: "/usr/bin",
+			HOME: "/home/dev",
+			SAFE_VAR: "ok",
+			GEMINI_API_KEY: "gem-secret",
+			GEMINI_MODEL: "gem-model",
+			ANTHROPIC_API_KEY: "ant-secret",
+			ANTHROPIC_BASE_URL: "https://x",
+			OPENAI_API_KEY: "oai-secret",
+			OPENAI_ORG_ID: "org-1",
+			GH_TOKEN: "ghp_xxx",
+			GH_HOST: "github.example",
+			GITHUB_TOKEN: "ghs_xxx",
+			AWS_SECRET_ACCESS_KEY: "aws",
+			DB_PASSWORD: "pw",
+			GOOGLE_APPLICATION_CREDENTIALS: "/creds.json",
+			CUSTOM_TOKEN: "tok",
+		});
+		expect(clean).toEqual({ PATH: "/usr/bin", HOME: "/home/dev", SAFE_VAR: "ok" });
+
+		const repo = await makeRepo();
+		const ws = await Workspace.create({ repoPath: repo.dir, base: repo.base, head: repo.head });
+		const prevKey = process.env.GEMINI_API_KEY;
+		const prevTok = process.env.GH_TOKEN;
+		const prevSec = process.env.TEST_MY_SECRET;
+		process.env.GEMINI_API_KEY = "leak-check-gemini";
+		process.env.GH_TOKEN = "leak-check-gh";
+		process.env.TEST_MY_SECRET = "leak-check-secret";
+		try {
+			const out = await ws.runCommand('printf "%s|%s|%s" "${GEMINI_API_KEY:-}" "${GH_TOKEN:-}" "${TEST_MY_SECRET:-}"');
+			expect(out).not.toContain("leak-check");
+			expect(out).toContain("||");
+		} finally {
+			if (prevKey === undefined) delete process.env.GEMINI_API_KEY;
+			else process.env.GEMINI_API_KEY = prevKey;
+			if (prevTok === undefined) delete process.env.GH_TOKEN;
+			else process.env.GH_TOKEN = prevTok;
+			if (prevSec === undefined) delete process.env.TEST_MY_SECRET;
+			else process.env.TEST_MY_SECRET = prevSec;
+			await ws.dispose();
+		}
+	});
+});
+
+describe("Model catalog offline mode and endpoint allowlist", () => {
+	test("disables model network refresh in CI and allows it locally", () => {
+		expect(isModelNetworkAllowed({ CI: "true" })).toBe(false);
+		expect(isModelNetworkAllowed({ GITHUB_ACTIONS: "true" })).toBe(false);
+		expect(isModelNetworkAllowed({})).toBe(true);
+	});
+
+	test("enforces official HTTPS endpoint hosts per provider", () => {
+		expect(() =>
+			assertAllowedModelEndpoint({
+				provider: "google",
+				id: "gemini-4-neon",
+				baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+			}),
+		).not.toThrow();
+		expect(() =>
+			assertAllowedModelEndpoint({
+				provider: "anthropic",
+				id: "claude-opus-4-6",
+				baseUrl: "https://api.anthropic.com",
+			}),
+		).not.toThrow();
+		expect(() =>
+			assertAllowedModelEndpoint({
+				provider: "openai",
+				id: "gpt-5.3-codex",
+				baseUrl: "https://api.openai.com/v1",
+			}),
+		).not.toThrow();
+
+		// Reject spoofed hosts, plaintext HTTP, userinfo tricks, custom ports, and unknown providers.
+		for (const bad of [
+			{ provider: "google", id: "x", baseUrl: "https://evil.example/v1beta" },
+			{ provider: "google", id: "x", baseUrl: "https://generativelanguage.googleapis.com.evil.example/v1beta" },
+			{ provider: "google", id: "x", baseUrl: "https://generativelanguage.googleapis.com@evil.example/v1beta" },
+			{ provider: "google", id: "x", baseUrl: "http://generativelanguage.googleapis.com/v1beta" },
+			{ provider: "google", id: "x", baseUrl: "https://generativelanguage.googleapis.com:8443/v1beta" },
+			{ provider: "anthropic", id: "x", baseUrl: "https://api.openai.com/v1" },
+			{ provider: "evil-provider", id: "x", baseUrl: "https://evil.example" },
+			{ provider: "google", id: "x", baseUrl: "" },
+		]) {
+			expect(() => assertAllowedModelEndpoint(bad)).toThrow(/Refusing model/);
+		}
+	});
+
+	test("bundled offline catalog contains google/gemini-4-neon on the official host", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "or-catalog-"));
+		try {
+			const rt = await ModelRuntime.create({
+				authPath: join(dir, "auth.json"),
+				modelsPath: join(dir, "models.json"),
+				allowModelNetwork: false,
+			});
+			const neon = rt.getModel("google", "gemini-4-neon");
+			expect(neon).toBeDefined();
+			expect(() => assertAllowedModelEndpoint(neon!)).not.toThrow();
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
 	});
 });
 
@@ -165,7 +335,9 @@ describe("GitHub PR review payload (--post)", () => {
 		const inline = payload.comments[0]!.body;
 		expect(inline).toContain("> [!CAUTION]");
 		expect(inline).toContain("🟠 High · Bug");
-		expect(inline).toContain("```suggestion\nlong y = static_cast<long>(x) * 2;\n```");
+		expect(inline).toContain("**Proposed fix** _(read before applying)_:");
+		expect(inline).toContain("```cpp\nlong y = static_cast<long>(x) * 2;\n```");
+		expect(inline).not.toMatch(/`{3,}suggestion/);
 		expect(inline).toContain("<details><summary>Proof</summary>");
 		expect(inline).toContain(REVIEW_MARKER);
 		expect(payload.body).toContain("| 🟠 | **F1** In-diff bug | `src/a.cc:11-12` |");
@@ -176,7 +348,7 @@ describe("GitHub PR review payload (--post)", () => {
 		expect(payload.body).toContain(REVIEW_MARKER);
 	});
 
-	test("drops a suggestion when the comment cannot cover the whole range, and fences backticks", () => {
+	test("drops a proposed fix when the comment cannot cover the whole range, never emits suggestion blocks, and fences backticks", () => {
 		const base = {
 			schema_version: 2 as const,
 			tool_version: "0.2.0",
@@ -194,7 +366,7 @@ describe("GitHub PR review payload (--post)", () => {
 		};
 		const finding = {
 			id: "F1",
-			title: "t",
+			title: "t | with pipe",
 			severity: "low" as const,
 			kind: "bug" as const,
 			trigger: "x",
@@ -205,40 +377,87 @@ describe("GitHub PR review payload (--post)", () => {
 			{ ...base, findings: [{ ...finding, suggestion: "a\nb", locations: [{ file: "src/a.cc", line: 12, end_line: 40, code_snippet: "" }] }] },
 			sampleDiff,
 		);
-		expect(clipped.comments[0]!.body).not.toContain("suggestion");
+		expect(clipped.comments[0]!.body).not.toContain("Proposed fix");
+		expect(clipped.comments[0]!.body).not.toMatch(/`{3,}suggestion/);
+		// Pipe in finding title is escaped once (not double-escaped into `\\|`).
+		expect(clipped.body).toContain("**F1** t \\| with pipe");
+		expect(clipped.body).not.toContain("\\\\|");
+
 		const ticks = buildReviewPayload(
 			{ ...base, findings: [{ ...finding, suggestion: "s = ```x```;", locations: [{ file: "src/a.cc", line: 11, code_snippet: "" }] }] },
 			sampleDiff,
 		);
-		expect(ticks.comments[0]!.body).toContain("````suggestion\ns = ```x```;\n````");
+		expect(ticks.comments[0]!.body).toContain("````cpp\ns = ```x```;\n````");
+		expect(ticks.comments[0]!.body).not.toMatch(/`{3,}suggestion/);
 	});
 });
 
 describe("agy read-only git filter", () => {
-	test("allows safe read-only git commands and rejects write/shell/broad flags", () => {
+	test("allows safe read-only git commands and rejects write/shell/broad/quoted-flag/whitespace bypasses", () => {
 		expect(isAllowedGitCommand("git log -n 10 --oneline")).toBe(true);
 		expect(isAllowedGitCommand("git show HEAD:src/a.cc")).toBe(true);
 		expect(isAllowedGitCommand("git grep -n foo -- src/")).toBe(true);
+		expect(isAllowedGitCommand('git grep -n "foo bar" -- "src/my file.cc"')).toBe(true);
+		expect(isAllowedGitCommand('git log --grep="-fix" -n 5')).toBe(true);
+
 		expect(isAllowedGitCommand("git log --all")).toBe(false);
 		expect(isAllowedGitCommand("git diff --output=/tmp/x")).toBe(false);
 		expect(isAllowedGitCommand("git log; rm -rf /")).toBe(false);
 		expect(isAllowedGitCommand("rm -rf /")).toBe(false);
+		// Quoted leading-dash flags must be rejected.
+		expect(isAllowedGitCommand('git show "--output=/tmp/f" HEAD')).toBe(false);
+		expect(isAllowedGitCommand("git show '--output=/tmp/f' HEAD")).toBe(false);
+		expect(isAllowedGitCommand('git diff "--ext-diff"')).toBe(false);
+		expect(isAllowedGitCommand("git diff '--ext-diff'")).toBe(false);
+		expect(isAllowedGitCommand('git log "-p"')).toBe(false);
+		// Tabs, CR, LF must be excluded from unquoted arguments (and newlines from quoted strings).
+		expect(isAllowedGitCommand("git log\nrm -rf /")).toBe(false);
+		expect(isAllowedGitCommand("git log\r\nrm -rf /")).toBe(false);
+		expect(isAllowedGitCommand("git show HEAD\t--output=/tmp/f")).toBe(false);
+		expect(isAllowedGitCommand('git grep "a\nb"')).toBe(false);
 	});
 });
 
 describe("neutralizeProse", () => {
-	test("defuses mentions, links, images and HTML in model prose", () => {
+	const assertNoActiveSyntax = (out: string) => {
+		// No unescaped @, [, < (every occurrence preceded by an odd number of backslashes).
+		expect(out).not.toMatch(/(?<!\\)(?:\\\\)*[@[<]/);
+		// Every @ is immediately followed by zero-width space to defeat GitHub post-HTML mention/email linking.
+		for (const m of out.matchAll(/@/g)) {
+			expect(out[m.index! + 1]).toBe("\u200b");
+		}
+		// No unescaped http(s):// or www. autolink patterns survive.
+		expect(out).not.toMatch(/https?:\/\//i);
+		expect(out).not.toMatch(/\bwww\.[a-z0-9]/i);
+	};
+
+	test("unconditionally escapes mentions, links, images, HTML, entities, and autolinks", () => {
 		const out = neutralizeProse(
-			"cc @octocat and @org/team; see [docs](https://evil.example/x) ![p](https://t.example/p.png) https://evil.example/y <img src=x>",
+			"cc @octocat and @org/team; see [docs](https://evil.example/x) ![p](https://t.example/p.png) https://evil.example/y http://evil.example/z www.evil.example/p evil.com mailto:a@b.com <img src=x> &#64;octocat #123",
 		);
-		expect(out).toBe(
-			"cc `@octocat` and `@org/team`; see docs (`https://evil.example/x`) p (`https://t.example/p.png`) `https://evil.example/y` &lt;img src=x>",
-		);
+		assertNoActiveSyntax(out);
+		expect(out).not.toContain("&#64;");
+		expect(out).toContain("\\&\\#\u200b64;");
+		expect(out).toContain("\\@\u200boctocat");
+		expect(out).toContain("\\@\u200borg/team");
+		expect(out).toContain("\\<img src=x\\>");
 	});
 
-	test("leaves code, emails and fenced blocks alone", () => {
-		const md = "mail a@b.com, call `@Override foo<T>()`\n```cpp\n@x <y> https://z\n```\nafter @me";
-		expect(neutralizeProse(md)).toBe("mail a@b.com, call `@Override foo<T>()`\n```cpp\n@x <y> https://z\n```\nafter `@me`");
+	test("blocks every regex-parser bypass: indented fences, mismatched/escaped backticks, ref links, nested link text", () => {
+		const bypasses = [
+			"    ```\n    @octocat\n    ```\n@octocat <img src=x>",
+			"`` @octocat https://evil.example `",
+			"\\` @octocat <b>x</b> ``",
+			"visit www.evil.example and www\\.evil.example",
+			"[click][r]\n\n[r]: //evil.example",
+			"[click][r]\n\n[r]: https://evil.example/x",
+			"[@org/team](https://evil.example)",
+			"[<img src=https://evil.example/p.png>](https://evil.example)",
+			"```cpp\n@octocat <script>alert(1)</script> https://evil.example\n```",
+		];
+		for (const input of bypasses) {
+			assertNoActiveSyntax(neutralizeProse(input));
+		}
 	});
 });
 

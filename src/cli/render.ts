@@ -19,8 +19,10 @@ function lang(file: string): string {
 }
 
 function fence(code: string, language: string): string {
-	const ticks = code.includes("```") ? "````" : "```";
-	return `${ticks}${language}\n${code.trimEnd()}\n${ticks}`;
+	const body = code.trimEnd();
+	const longest = Math.max(0, ...(body.match(/`+/g) ?? []).map((r) => r.length));
+	const ticks = "`".repeat(Math.max(3, longest + 1));
+	return `${ticks}${language}\n${body}\n${ticks}`;
 }
 
 function areas(files: string[]): string[] {

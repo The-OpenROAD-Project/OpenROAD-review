@@ -12,10 +12,13 @@
  * no lookaround, so it means the same in JavaScript and in agy's Go (RE2).
  */
 
-/** Characters no unquoted argument may contain. */
-const UNSAFE = String.raw`;&|<>$\x60"'`;
+/** Characters no unquoted argument may contain (including tab/CR/LF separators). */
+const UNSAFE = String.raw`\t\r\n;&|<>$\x60"'`;
 const VALUE = `[^ ${UNSAFE}]+`;
-const QUOTED = String.raw`("[^"$\x60\\]*"|'[^']*')`;
+/** Quoted option value (after `=`, `-L`, `-S`, `-G`): no newlines or shell expansions. */
+const QUOTED_VALUE = String.raw`("[^"$\x60\\\r\n]*"|'[^'\r\n]*')`;
+/** Standalone quoted positional arg: may not start with `-`, so `"--output=..."` cannot pass as an option. */
+const QUOTED_ARG = String.raw`("[^-"$\x60\\\r\n][^"$\x60\\\r\n]*"|'[^-'\r\n][^'\r\n]*')`;
 
 const OPTIONS = [
 	String.raw`-[0-9]+`,
@@ -43,23 +46,23 @@ const OPTIONS = [
 	`-B ?[0-9]+`,
 	`-W`,
 	`--function-context`,
-	`-L ?(${VALUE}|${QUOTED})`,
+	`-L ?(${VALUE}|${QUOTED_VALUE})`,
 	`--follow`,
 	`--no-merges`,
 	`--first-parent`,
 	`--reverse`,
 	`--date=[a-z-]+`,
-	`--since=(${VALUE}|${QUOTED})`,
-	`--until=(${VALUE}|${QUOTED})`,
-	`--author=(${VALUE}|${QUOTED})`,
-	`--grep=(${VALUE}|${QUOTED})`,
-	`--format=(${VALUE}|${QUOTED})`,
-	`--pretty=(${VALUE}|${QUOTED})`,
+	`--since=(${VALUE}|${QUOTED_VALUE})`,
+	`--until=(${VALUE}|${QUOTED_VALUE})`,
+	`--author=(${VALUE}|${QUOTED_VALUE})`,
+	`--grep=(${VALUE}|${QUOTED_VALUE})`,
+	`--format=(${VALUE}|${QUOTED_VALUE})`,
+	`--pretty=(${VALUE}|${QUOTED_VALUE})`,
 	`--abbrev-commit`,
 	`--no-color`,
 	`--word-diff`,
-	`-S ?(${VALUE}|${QUOTED})`,
-	`-G ?(${VALUE}|${QUOTED})`,
+	`-S ?(${VALUE}|${QUOTED_VALUE})`,
+	`-G ?(${VALUE}|${QUOTED_VALUE})`,
 	`-n`,
 	`-i`,
 	`--ignore-case`,
@@ -86,7 +89,7 @@ const OPTIONS = [
 /** A bare argument: a revision, `rev:path`, a path or a pattern. It may not start with `-`. */
 const BARE = `[^- ${UNSAFE}][^ ${UNSAFE}]*`;
 
-export const GIT_READ_REGEX = `^git (log|show|diff|blame|grep)( (${OPTIONS.join("|")}|${QUOTED}|${BARE}))*$`;
+export const GIT_READ_REGEX = `^git (log|show|diff|blame|grep)( (${OPTIONS.join("|")}|${QUOTED_ARG}|${BARE}))*$`;
 
 /** The agy permission rule. */
 export const GIT_READ_RULE = `command(regex:${GIT_READ_REGEX})`;
