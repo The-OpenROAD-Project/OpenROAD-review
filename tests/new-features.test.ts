@@ -272,6 +272,60 @@ describe("GitHub PR review payload (--post)", () => {
 		expect([...lines].sort((a, b) => a - b)).toEqual([10, 11, 12, 13]);
 	});
 
+	test("accepts only lines within GitHub's 3-line context of a change", () => {
+		// -U5 hunk: changes at head lines 6 and 15, five context lines around each,
+		// and an 8-line gap between them that GitHub would split into two hunks.
+		const ctx = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => ` line ${from + i}`);
+		const diff = [
+			"diff --git a/f.txt b/f.txt",
+			"--- a/f.txt",
+			"+++ b/f.txt",
+			"@@ -1,19 +1,19 @@",
+			...ctx(1, 5),
+			"-old 6",
+			"+new 6",
+			...ctx(7, 14),
+			"+new 15",
+			"-old 15",
+			...ctx(16, 20),
+		].join("\n");
+		const lines = [...parseDiffHeadLines(diff).get("f.txt")!].sort((a, b) => a - b);
+		expect(lines).toEqual([3, 4, 5, 6, 7, 8, 9, 12, 13, 14, 15, 16, 17, 18]);
+	});
+
+	test("inline: false moves every finding into the review body", () => {
+		const result = {
+			schema_version: 2,
+			tool_version: "1",
+			engine: "pi",
+			tools_mode: "read-only",
+			profile_fingerprint: "x",
+			discovered_docs: [],
+			discovered_skills: [],
+			started_at: "",
+			finished_at: "",
+			target: { kind: "pr", repo: "org/repo", pr: 1, base: "a", head: "b" },
+			usage: [],
+			hygiene: [],
+			findings: [
+				{
+					id: "F1",
+					kind: "bug",
+					severity: "high",
+					title: "t",
+					trigger: "tr",
+					consequence: "c",
+					proof: "p",
+					locations: [{ file: "src/a.cc", line: 11, side: "head" }],
+				},
+			],
+		} as unknown as RunResult;
+		expect(buildReviewPayload(result, sampleDiff).comments).toHaveLength(1);
+		const fallback = buildReviewPayload(result, sampleDiff, { inline: false });
+		expect(fallback.comments).toHaveLength(0);
+		expect(fallback.body).toContain("### Outside the diff");
+	});
+
 	test("maps in-diff findings to inline COMMENT review and off-diff findings to summary body", () => {
 		const result: RunResult = {
 			schema_version: 2,

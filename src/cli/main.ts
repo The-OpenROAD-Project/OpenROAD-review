@@ -10,7 +10,12 @@ import { loadProfile, type Profile } from "../core/profile.ts";
 import { review, TOOL_VERSION } from "../core/review.ts";
 import { assertLocalExecAllowed } from "../core/tools.ts";
 import { gitRaw } from "../source/git.ts";
-import { buildReviewPayload, postPullRequestReview } from "../source/github-post.ts";
+import {
+	buildReviewPayload,
+	type PostedPullRequestReview,
+	PostReviewError,
+	postPullRequestReview,
+} from "../source/github-post.ts";
 import { detectRepoFromGit } from "../source/repo-context.ts";
 import { parsePrArg, parseRange, resolveTarget, type TargetSpec } from "../source/target.ts";
 import { CONFIG_PATH, loadConfig, profileDir, REPO_ROOT } from "./config.ts";
@@ -260,8 +265,20 @@ async function main(argv: string[]): Promise<number> {
 	}
 
 	if (values.post && target.pr !== undefined) {
-		const payload = buildReviewPayload(output.result, output.diff);
-		const posted = await postPullRequestReview(target.repo, target.pr, payload);
+		let posted: PostedPullRequestReview;
+		try {
+			posted = await postPullRequestReview(target.repo, target.pr, buildReviewPayload(output.result, output.diff));
+		} catch (err) {
+			if (!(err instanceof PostReviewError && err.unprocessable)) throw err;
+			// GitHub refused an inline placement. Post every finding in the review
+			// body instead, so a finished review is never lost.
+			log(`GitHub rejected the inline comments (${err.detail}); posting all findings in the review body.`);
+			posted = await postPullRequestReview(
+				target.repo,
+				target.pr,
+				buildReviewPayload(output.result, output.diff, { inline: false }),
+			);
+		}
 		writeFileSync(
 			join(dir, "posted.json"),
 			`${JSON.stringify(

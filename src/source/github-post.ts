@@ -25,24 +25,59 @@ export interface PullRequestReviewPayload {
 	comments: InlineReviewComment[];
 }
 
+/** Context lines GitHub shows around each change in a pull request diff. */
+export const GITHUB_DIFF_CONTEXT = 3;
+
 /**
  * Parses a unified diff and returns, for each head-side file path, the set of
- * 1-based line numbers present in diff hunks (context or added lines).
- * GitHub's PR review API only accepts inline comments on lines inside a hunk.
+ * 1-based head line numbers GitHub accepts inline review comments on: added
+ * lines, plus context lines within `context` lines of a change. The diff may
+ * carry more context than GitHub shows (the reviewer reads it at -U5); lines
+ * beyond GitHub's context are rejected with "Line could not be resolved".
  */
-export function parseDiffHeadLines(diff: string): Map<string, Set<number>> {
+export function parseDiffHeadLines(diff: string, context = GITHUB_DIFF_CONTEXT): Map<string, Set<number>> {
 	const map = new Map<string, Set<number>>();
 	let currentFile: string | undefined;
 	let headLine = 0;
 	let inHunk = false;
+	// One entry per hunk body line: head line number for context/added lines
+	// (undefined for removed), and whether the line is a change.
+	let entries: { head?: number; change: boolean }[] = [];
+
+	const flush = () => {
+		if (currentFile && entries.length > 0) {
+			const set = map.get(currentFile)!;
+			let lastChange = Number.NEGATIVE_INFINITY;
+			const distance = entries.map((e, i) => {
+				if (e.change) lastChange = i;
+				return i - lastChange;
+			});
+			let nextChange = Number.POSITIVE_INFINITY;
+			for (let i = entries.length - 1; i >= 0; i--) {
+				const e = entries[i]!;
+				if (e.change) nextChange = i;
+				if (e.head === undefined) continue;
+				if (e.change || Math.min(distance[i]!, nextChange - i) <= context) set.add(e.head);
+			}
+		}
+		entries = [];
+	};
 
 	for (const line of diff.split("\n")) {
 		if (line.startsWith("diff --git ")) {
+			flush();
 			currentFile = undefined;
 			inHunk = false;
 			continue;
 		}
-		if (line.startsWith("+++ ")) {
+		const hunk = line.match(/^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/);
+		if (hunk && currentFile) {
+			flush();
+			headLine = Number(hunk[1]);
+			inHunk = true;
+			continue;
+		}
+		if (!inHunk && line.startsWith("+++ ")) {
 			const raw = line.slice(4).trim();
 			if (raw === "/dev/null") {
 				currentFile = undefined;
@@ -52,24 +87,21 @@ export function parseDiffHeadLines(diff: string): Map<string, Set<number>> {
 			}
 			continue;
 		}
-		const hunk = line.match(/^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/);
-		if (hunk && currentFile) {
-			headLine = Number(hunk[1]);
-			inHunk = true;
-			continue;
-		}
 		if (!inHunk || !currentFile) continue;
-		if (line.startsWith("+") || line.startsWith(" ")) {
-			map.get(currentFile)!.add(headLine);
-			headLine++;
+		if (line.startsWith("+")) {
+			entries.push({ head: headLine++, change: true });
+		} else if (line.startsWith(" ")) {
+			entries.push({ head: headLine++, change: false });
 		} else if (line.startsWith("-")) {
-			// Removed line only advances base line counter, not head line.
+			entries.push({ change: true });
 		} else if (line.startsWith("\\")) {
 			// "\ No newline at end of file" — does not advance line numbers.
 		} else {
+			flush();
 			inHunk = false;
 		}
 	}
+	flush();
 	return map;
 }
 
@@ -212,8 +244,12 @@ function modelName(result: RunResult): string | undefined {
 	return m ? (m.split("/").pop() ?? m) : undefined;
 }
 
-export function buildReviewPayload(result: RunResult, diff: string): PullRequestReviewPayload {
-	const diffLines = parseDiffHeadLines(diff);
+export function buildReviewPayload(
+	result: RunResult,
+	diff: string,
+	opts: { inline?: boolean } = {},
+): PullRequestReviewPayload {
+	const diffLines = opts.inline === false ? new Map<string, Set<number>>() : parseDiffHeadLines(diff);
 	const comments: InlineReviewComment[] = [];
 	const offDiff: Finding[] = [];
 	const inlineIds = new Set<string>();
@@ -320,6 +356,20 @@ export interface PostedPullRequestReview {
 	inlineCount: number;
 }
 
+export class PostReviewError extends Error {
+	constructor(
+		message: string,
+		readonly detail: string,
+	) {
+		super(message);
+	}
+
+	/** GitHub rejected the payload (HTTP 422), e.g. an inline comment it cannot place. */
+	get unprocessable(): boolean {
+		return /HTTP 422|Unprocessable Entity/.test(this.detail);
+	}
+}
+
 /** Posts the review payload to GitHub via `gh api` (no shell). */
 export async function postPullRequestReview(
 	repo: string,
@@ -340,7 +390,10 @@ export async function postPullRequestReview(
 		proc.exited,
 	]);
 	if (code !== 0) {
-		throw new Error(`gh api repos/${repo}/pulls/${pr}/reviews failed (exit ${code}): ${stderr.trim() || stdout.trim()}`);
+		// gh prints the status line on stderr and GitHub's error body (the reason)
+		// on stdout; keep both.
+		const detail = [stderr.trim(), stdout.trim()].filter(Boolean).join(" ");
+		throw new PostReviewError(`gh api repos/${repo}/pulls/${pr}/reviews failed (exit ${code}): ${detail}`, detail);
 	}
 	let id: number | undefined;
 	let nodeId: string | undefined;
