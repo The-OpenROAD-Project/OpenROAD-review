@@ -1,6 +1,6 @@
 # OpenROAD-review
 
-[![CI](https://github.com/The-OpenROAD-Project/OpenROAD-review/actions/workflows/ci.yml/badge.svg)](https://github.com/The-OpenROAD-Project/OpenROAD-review/actions/workflows/ci.yml)
+[![CI](https://github.com/The-OpenROAD-Project/OpenROAD-review/actions/workflows/ci.yml/badge.svg)](https://github.com/The-OpenROAD-Project/OpenROAD-review/actions/workflows/ci.yml) 
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 ![Bun](https://img.shields.io/badge/runtime-Bun%201.4-black)
 
@@ -57,7 +57,7 @@ bundled benchmark (`bench/openroad/`) measures recall on a larger set.
 
 Requires [Bun](https://bun.sh) 1.4+, `git`, the [GitHub CLI](https://cli.github.com)
 (`gh auth login`, for PR numbers and `--post`), and an API key.
-
+ 
 ```sh
 git clone https://github.com/The-OpenROAD-Project/OpenROAD-review.git
 cd OpenROAD-review
