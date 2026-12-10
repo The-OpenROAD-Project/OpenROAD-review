@@ -1,3 +1,4 @@
-export const a = 1;
-export const b = 2;
-export const c = 3;
+export const a = 10;
+export const b = 20;
+export const c = 30;
+export const d = 4;
