@@ -34,6 +34,10 @@ The action's `gate` step decides whether a run should proceed:
   example `"2 bugs, 1 question"`, `"No correctness findings"`, or
   `"Review did not complete"`), and the summary lists counts, model, cost, and a
   link to the posted review.
+- **Job status:** a failed review does not fail the workflow job; it shows up
+  as `"Review did not complete"` on the check run and a 😕 reaction. If GitHub
+  refuses an inline comment placement, the review is posted with every finding
+  in the body, and other posting errors are retried twice.
 - **Outdated review minimization:** after a successful posted review, `finalize`
   minimizes earlier OpenROAD-review reviews and their inline comments as
   `OUTDATED` via GraphQL (matched by the hidden `<!-- openroad-review -->`

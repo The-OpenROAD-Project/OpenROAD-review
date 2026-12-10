@@ -265,19 +265,26 @@ async function main(argv: string[]): Promise<number> {
 	}
 
 	if (values.post && target.pr !== undefined) {
-		let posted: PostedPullRequestReview;
-		try {
-			posted = await postPullRequestReview(target.repo, target.pr, buildReviewPayload(output.result, output.diff));
-		} catch (err) {
-			if (!(err instanceof PostReviewError && err.unprocessable)) throw err;
-			// GitHub refused an inline placement. Post every finding in the review
-			// body instead, so a finished review is never lost.
-			log(`GitHub rejected the inline comments (${err.detail}); posting all findings in the review body.`);
-			posted = await postPullRequestReview(
-				target.repo,
-				target.pr,
-				buildReviewPayload(output.result, output.diff, { inline: false }),
-			);
+		const repo = target.repo;
+		const pr = target.pr;
+		let inline = true;
+		let posted: PostedPullRequestReview | undefined;
+		// A finished review is expensive; do not lose it to one bad response.
+		for (let attempt = 1; !posted; attempt++) {
+			try {
+				posted = await postPullRequestReview(repo, pr, buildReviewPayload(output.result, output.diff, { inline }));
+			} catch (err) {
+				if (err instanceof PostReviewError && err.unprocessable && inline) {
+					// GitHub refused an inline placement: post every finding in the body.
+					log(`GitHub rejected the inline comments (${err.detail}); posting all findings in the review body.`);
+					inline = false;
+				} else if (attempt < 3 && !(err instanceof PostReviewError && err.unprocessable)) {
+					log(`Posting the review failed (${err instanceof Error ? err.message : String(err)}); retrying.`);
+					await Bun.sleep(10_000 * attempt);
+				} else {
+					throw err;
+				}
+			}
 		}
 		writeFileSync(
 			join(dir, "posted.json"),
