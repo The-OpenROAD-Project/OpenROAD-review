@@ -40,3 +40,16 @@ bun run check        # tsc + bun test; the review test runs on a scripted fake m
 ```
 
 Commit messages and docs: no AI attribution, and docs describe the present.
+
+## Changes and releases
+
+Callers use the action as `The-OpenROAD-Project/OpenROAD-review@v1`, so moving
+`v1` changes what runs in every repository that uses it.
+
+- `main` takes changes only through pull requests with a green `check`; direct
+  and force pushes are refused.
+- `v*` tags can be created, moved or deleted only by repository admins.
+- To release: merge a PR that bumps `version` in `package.json`, tag that
+  commit `vX.Y.Z` (annotated), move `v1` to it, push both tags and create a
+  GitHub release with notes. Ship breaking changes to inputs or behavior as
+  `v2`, never under `v1`.
