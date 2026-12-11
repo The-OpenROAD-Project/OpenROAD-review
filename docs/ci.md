@@ -88,8 +88,8 @@ permissions:
 jobs:
   review:
     if: >-
-      (github.event_name == 'pull_request_target' && !github.event.pull_request.draft && contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.pull_request.author_association)) ||
-      (github.event_name == 'issue_comment' && github.event.issue.pull_request && startsWith(github.event.comment.body, '/review') && contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.comment.author_association))
+      (github.event_name == 'pull_request_target' && !github.event.pull_request.draft) ||
+      (github.event_name == 'issue_comment' && github.event.issue.pull_request && startsWith(github.event.comment.body, '/review'))
     concurrency:
       group: openroad-review-${{ github.repository }}-${{ github.event.pull_request.number || github.event.issue.number }}
       cancel-in-progress: true
@@ -104,12 +104,12 @@ jobs:
           gemini_api_key: ${{ secrets.GEMINI_API_KEY }}
 ```
 
-The job-level `if:` filters `pull_request_target` to non-draft PRs whose
-`github.event.pull_request.author_association` is `OWNER`, `MEMBER`, or
-`COLLABORATOR`, and filters `issue_comment` to `/review` comments on pull
-requests from those associations, so unrelated events never start a job or
-cancel an in-progress review in the same concurrency group. It is only a cheap
-pre-filter: the action still checks write permission via the collaborators API.
+The job-level `if:` filters `pull_request_target` to non-draft PRs and filters
+`issue_comment` to `/review` comments on pull requests, so ordinary comments and
+drafts never start a job or cancel an in-progress review in the same concurrency
+group. It deliberately avoids checking `author_association`: GitHub masks
+private organization members as `CONTRIBUTOR` in webhook payloads, so the action
+itself verifies write permission via the collaborators API.
 
 When a GitHub App is configured (`app_id` and `private_key`), top-level
 `permissions: contents: read` is sufficient because the minted App installation
@@ -137,7 +137,7 @@ permissions:
 
 jobs:
   review:
-    if: github.event.issue.pull_request && startsWith(github.event.comment.body, '/review') && contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.comment.author_association)
+    if: github.event.issue.pull_request && startsWith(github.event.comment.body, '/review')
     concurrency:
       group: openroad-review-${{ github.repository }}-${{ github.event.issue.number }}
       cancel-in-progress: true
@@ -159,16 +159,26 @@ commit SHA with a version comment, e.g.
 `The-OpenROAD-Project/OpenROAD-review@<sha> # v1.0.0`; Dependabot's
 `github-actions` ecosystem keeps that pin up to date.
 
-## Reusable workflow
+## Reusable workflow (recommended)
 
 `.github/workflows/pr-review.yml` wraps the composite action with job-level
-filtering for both `pull_request_target` and `issue_comment`, per-PR
-concurrency, and artifact upload for `review.md` and `findings.json`. It
-declares `permissions: contents: read` for the recommended GitHub App setup
-(callers without an App should invoke the composite action directly with write
+filtering for `pull_request_target` (when `auto_review` is `true` and the PR is
+not a draft) and `/review` `issue_comment` events, per-PR concurrency, and
+artifact upload for `review.md` and `findings.json`. Calling it at `@v1` keeps
+workflow-level changes in one place across repositories. It declares
+`permissions: contents: read` for the recommended GitHub App setup (callers
+without an App should invoke the composite action directly with write
 permissions):
 
 ```yaml
+name: OpenROAD Review
+
+on:
+  pull_request_target:
+    types: [opened, reopened, ready_for_review]
+  issue_comment:
+    types: [created]
+
 permissions:
   contents: read
 
@@ -183,11 +193,17 @@ jobs:
       OPENROAD_REVIEW_APP_PRIVATE_KEY: ${{ secrets.OPENROAD_REVIEW_APP_PRIVATE_KEY }}
 ```
 
+Repositories with synced forks can pass
+`auto_review: ${{ github.repository == 'Org/Repo' }}` so forks skip
+`pull_request_target` without starting a runner while still supporting `/review`
+comments.
+
 Inputs: `pr_number` (optional string override), `auto_review` (default `true`),
-`app_id`, `model`, `thinking`, `profile`, `post`. The workflow runs the
-action from its own commit, so the ref you call it at is the version you get.
-Secrets: `GEMINI_API_KEY`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`,
-`OPENROAD_REVIEW_APP_PRIVATE_KEY`.
+`app_id`, `model`, `thinking`, `profile`, `post`, `runs_on` (default
+`ubuntu-latest`). The workflow runs the action from its own commit, so the ref
+you call it at is the version you get. Secrets: `GEMINI_API_KEY`,
+`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `OPENROAD_REVIEW_APP_PRIVATE_KEY` (or
+`secrets: inherit` within the same organization).
 
 ## Security model in CI
 
