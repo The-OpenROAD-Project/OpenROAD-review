@@ -70,14 +70,21 @@ jobs:
     timeout-minutes: 30
     steps:
       # Run the action from the same commit as this workflow file, so callers
-      # pinned to a tag or SHA get a matching action.
+      # pinned to a tag or SHA get a matching action. Fetch anonymously because
+      # this repository is public and the caller's GITHUB_TOKEN is scoped only
+      # to the calling repository.
       - name: Check out OpenROAD-review
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: ${{ job.workflow_repository }}
-          ref: ${{ job.workflow_sha }}
-          persist-credentials: false
-          path: _openroad-review
+        shell: bash
+        env:
+          WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
+          WORKFLOW_SHA: ${{ job.workflow_sha }}
+        run: |
+          set -euo pipefail
+          mkdir -p _openroad-review
+          git -C _openroad-review init --quiet
+          git -C _openroad-review fetch --depth 1 --no-tags \
+            "${GITHUB_SERVER_URL}/${WORKFLOW_REPOSITORY}.git" "${WORKFLOW_SHA}"
+          git -C _openroad-review checkout --quiet --detach FETCH_HEAD
 
       - name: Review
         id: review
