@@ -38,6 +38,11 @@ on:
         required: false
         type: boolean
         default: true
+      runs_on:
+        description: Runner label for the review job
+        required: false
+        type: string
+        default: ubuntu-latest
     secrets:
       GEMINI_API_KEY:
         required: false
@@ -56,12 +61,12 @@ jobs:
   review:
     if: >-
       inputs.pr_number != '' ||
-      ((github.event_name == 'pull_request_target' || github.event_name == 'pull_request') && !github.event.pull_request.draft && contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.pull_request.author_association)) ||
-      (github.event_name == 'issue_comment' && github.event.issue.pull_request && startsWith(github.event.comment.body, '/review') && contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.comment.author_association))
+      (inputs.auto_review && (github.event_name == 'pull_request_target' || github.event_name == 'pull_request') && !github.event.pull_request.draft) ||
+      (github.event_name == 'issue_comment' && github.event.issue.pull_request && startsWith(github.event.comment.body, '/review'))
     concurrency:
       group: openroad-review-${{ github.repository }}-${{ inputs.pr_number || github.event.pull_request.number || github.event.issue.number }}
       cancel-in-progress: true
-    runs-on: ubuntu-latest
+    runs-on: ${{ inputs.runs_on }}
     timeout-minutes: 30
     steps:
       # Run the action from the same commit as this workflow file, so callers

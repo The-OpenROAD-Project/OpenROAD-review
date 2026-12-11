@@ -81,7 +81,9 @@ The default is `google/gemini-4-neon`. Any provider supported by
 ## Run it on pull requests
 
 ```yaml
-# .github/workflows/ai-review.yml
+# .github/workflows/openroad-review.yml
+name: OpenROAD Review
+
 on:
   pull_request_target:
     types: [opened, reopened, ready_for_review]
@@ -93,30 +95,24 @@ permissions:
 
 jobs:
   review:
-    if: >-
-      (github.event_name == 'pull_request_target' && !github.event.pull_request.draft && contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.pull_request.author_association)) ||
-      (github.event_name == 'issue_comment' && github.event.issue.pull_request && startsWith(github.event.comment.body, '/review') && contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.comment.author_association))
-    concurrency:
-      group: openroad-review-${{ github.repository }}-${{ github.event.pull_request.number || github.event.issue.number }}
-      cancel-in-progress: true
-    runs-on: ubuntu-latest
-    steps:
-      - uses: The-OpenROAD-Project/OpenROAD-review@v1
-        with:
-          auto_review: "true"
-          app_id: ${{ vars.OPENROAD_REVIEW_APP_ID }}
-          private_key: ${{ secrets.OPENROAD_REVIEW_APP_PRIVATE_KEY }}
-          gemini_api_key: ${{ secrets.GEMINI_API_KEY }}
+    uses: The-OpenROAD-Project/OpenROAD-review/.github/workflows/pr-review.yml@v1
+    with:
+      auto_review: true
+      app_id: ${{ vars.OPENROAD_REVIEW_APP_ID }}
+    secrets:
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      OPENROAD_REVIEW_APP_PRIVATE_KEY: ${{ secrets.OPENROAD_REVIEW_APP_PRIVATE_KEY }}
 ```
 
 Write-access contributors trigger reviews automatically when opening a
 non-draft PR (toggled by `auto_review`) or on demand by commenting `/review`
-(including on drafts). The action checks out the PR read-only, adds comment
-reactions (`👀` → `🚀`/`😕`), updates a neutral `OpenROAD Review` check run,
-and minimizes earlier bot reviews as outdated.
+(including on drafts). The reusable workflow handles event filtering, per-PR
+concurrency, read-only PR checkout, comment reactions (`👀` → `🚀`/`😕`), the
+neutral `OpenROAD Review` check run, and minimizing earlier bot reviews as
+outdated.
 
-Full inputs, private-org examples, the reusable workflow, and the CI security
-model are in [docs/ci.md](docs/ci.md); GitHub App setup is in
+Full inputs, direct composite-action examples, private-org examples, and the CI
+security model are in [docs/ci.md](docs/ci.md); GitHub App setup is in
 [docs/github-app.md](docs/github-app.md).
 
 ## Teaching it your repository
