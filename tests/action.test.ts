@@ -492,6 +492,52 @@ describe("runGate end-to-end with fake fetch", () => {
 			rmSync(dir, { recursive: true, force: true });
 		}
 	});
+
+	test("does not create a check run for pull_request_target, whose job already shows on the PR", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "or-gate-prt-"));
+		try {
+			const eventPath = join(dir, "event.json");
+			const outputPath = join(dir, "github-output.txt");
+			writeFileSync(
+				eventPath,
+				JSON.stringify({
+					action: "opened",
+					pull_request: { number: 77, state: "open", draft: false, user: { login: "alice", type: "User" } },
+				}),
+			);
+			writeFileSync(outputPath, "");
+			const calls: RecordedRequest[] = [];
+			const fakeFetch: FetchFn = async (url, init) => {
+				calls.push({ method: init?.method ?? "GET", url, body: undefined });
+				if (url.includes("/collaborators/")) return jsonResponse({ permission: "write" });
+				if (/\/pulls\/\d+$/.test(url)) {
+					return jsonResponse({ number: 1, state: "open", head: { sha: "cafe" } });
+				}
+				if (url.endsWith("/check-runs")) return jsonResponse({ id: 1 }, 201);
+				return jsonResponse({ message: "unexpected" }, 404);
+			};
+			const { logger, warnings } = makeLogger();
+			const result = await runGate({
+				env: {
+					GH_TOKEN: "tok",
+					GITHUB_REPOSITORY: "org/repo",
+					GITHUB_EVENT_NAME: "pull_request_target",
+					GITHUB_EVENT_PATH: eventPath,
+					GITHUB_OUTPUT: outputPath,
+					INPUT_AUTO_REVIEW: "true",
+				},
+				fetchFn: fakeFetch,
+				logger,
+			});
+			expect(warnings).toEqual([]);
+			expect(result.run).toBe(true);
+			expect(result.checkRunId).toBeUndefined();
+			expect(calls.some((c) => c.url.endsWith("/check-runs"))).toBe(false);
+			expect(readFileSync(outputPath, "utf8")).toContain("check_run_id=\n");
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
 });
 
 describe("check-run formatting", () => {
