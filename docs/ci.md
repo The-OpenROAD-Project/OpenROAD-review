@@ -28,14 +28,17 @@ The action's `gate` step decides whether a run should proceed:
 - **Comment reactions:** when triggered by `/review`, the gate adds 👀 (`eyes`)
   to the comment, and `finalize` adds 🚀 (`rocket`) on success or 😕
   (`confused`) if the review fails or is cancelled.
-- **Neutral check run:** the gate creates an in-progress `"OpenROAD Review"`
-  check run on the PR head commit, and `finalize` completes it with conclusion
-  `neutral` (never failing the PR). The title reports finding counts (for
-  example `"2 bugs, 1 question"`, `"No correctness findings"`, or
+- **Neutral check run:** for `/review` and `workflow_dispatch` runs, which
+  execute against the default branch, the gate creates an in-progress
+  `"OpenROAD Review"` check run on the PR head commit, and `finalize` completes
+  it with conclusion `neutral` (never failing the PR). The title reports finding
+  counts (for example `"2 bugs, 1 question"`, `"No correctness findings"`, or
   `"Review did not complete"`), and the summary lists counts, model, cost, and a
-  link to the posted review.
-- **Job status:** a failed review does not fail the workflow job; it shows up
-  as `"Review did not complete"` on the check run and a 😕 reaction. If GitHub
+  link to the posted review. Automatic `pull_request_target` runs skip it: their
+  Actions job already shows on the PR head commit, so it would be a duplicate.
+- **Job status:** a failed review does not fail the workflow job; on `/review`
+  runs it shows up as `"Review did not complete"` on the check run and a 😕
+  reaction. If GitHub
   refuses an inline comment placement, the review is posted with every finding
   in the body, and other posting errors are retried twice.
 - **Outdated review minimization:** after a successful posted review, `finalize`

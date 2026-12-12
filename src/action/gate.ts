@@ -273,20 +273,26 @@ export async function runGate(opts: RunGateOptions = {}): Promise<GateResult> {
 		}
 	}
 
+	// pull_request(_target) runs already show their Actions job on the PR head
+	// commit; a second check run would duplicate it. /review and dispatch runs
+	// execute against the default branch, so they need this check to surface.
+	const jobShownOnHead = eventName === "pull_request" || eventName === "pull_request_target";
 	let checkRunId: number | undefined;
-	try {
-		const serverUrl = (env.GITHUB_SERVER_URL || "https://github.com").replace(/\/+$/, "");
-		const runId = env.GITHUB_RUN_ID;
-		const details_url = runId ? `${serverUrl}/${repo}/actions/runs/${runId}` : undefined;
-		const created = await gh.createCheckRun(repo, {
-			name: "OpenROAD Review",
-			head_sha: headSha,
-			status: "in_progress",
-			details_url,
-		});
-		checkRunId = created.id;
-	} catch (err) {
-		logger.warning(`Failed to create check run: ${err instanceof Error ? err.message : String(err)}`);
+	if (!jobShownOnHead) {
+		try {
+			const serverUrl = (env.GITHUB_SERVER_URL || "https://github.com").replace(/\/+$/, "");
+			const runId = env.GITHUB_RUN_ID;
+			const details_url = runId ? `${serverUrl}/${repo}/actions/runs/${runId}` : undefined;
+			const created = await gh.createCheckRun(repo, {
+				name: "OpenROAD Review",
+				head_sha: headSha,
+				status: "in_progress",
+				details_url,
+			});
+			checkRunId = created.id;
+		} catch (err) {
+			logger.warning(`Failed to create check run: ${err instanceof Error ? err.message : String(err)}`);
+		}
 	}
 
 	logger.notice(`OpenROAD-review running for PR #${decision.prNumber} (${decision.reason})`);
