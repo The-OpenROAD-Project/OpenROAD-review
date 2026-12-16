@@ -1,7 +1,7 @@
 name: OpenROAD-review
 description: >-
-  Solo-agent AI code review of a pull request. Gates /review comments and
-  trusted-author auto-reviews, reads the whole checked-out branch plus the
+  Solo-agent AI code review of a pull request. Gates /review comments,
+  auto-reviews every non-draft PR, reads the whole checked-out branch plus the
   repository's own review docs and skills (from the base commit), and posts a
   non-blocking COMMENT review with inline findings.
 author: The OpenROAD Project
@@ -27,8 +27,8 @@ inputs:
     default: ""
   auto_review:
     description: >-
-      Automatically review pull requests from write-access authors on opened,
-      reopened, and ready_for_review events (drafts skipped).
+      Automatically review every non-draft pull request, whoever opened it, on
+      opened, reopened, and ready_for_review events.
     required: false
     default: "true"
   app_id:

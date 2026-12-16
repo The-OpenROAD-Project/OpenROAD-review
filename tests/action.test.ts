@@ -292,7 +292,8 @@ describe("action gate decision table", () => {
 		expect(res).toMatchObject({ run: true, prNumber: 77 });
 	});
 
-	test("reopened by reader -> skip", async () => {
+	test("reopened by reader -> run without permission check", async () => {
+		let permChecked = false;
 		const res = await decideGate(
 			{
 				eventName: "pull_request_target",
@@ -302,9 +303,13 @@ describe("action gate decision table", () => {
 				}),
 				autoReview: true,
 			},
-			checkPerm,
+			async (login) => {
+				permChecked = true;
+				return checkPerm(login);
+			},
 		);
-		expect(res.run).toBe(false);
+		expect(res).toMatchObject({ run: true, source: "pull_request", prNumber: 77 });
+		expect(permChecked).toBe(false);
 	});
 
 	test("unsupported pull_request action (synchronize) -> skip", async () => {

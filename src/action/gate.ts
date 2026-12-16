@@ -1,5 +1,6 @@
 /**
- * Trigger and permission gate for the OpenROAD-review GitHub Action.
+ * Trigger gate for the OpenROAD-review GitHub Action: `/review` needs write
+ * permission, auto-review runs on every non-draft PR.
  * Pure decision logic (`decideGate`, `isReviewCommand`, `hasWritePermission`)
  * is separated from GitHub API I/O (`runGate`).
  */
@@ -179,14 +180,9 @@ export async function decideGate(input: GateInput, checkPermission: PermissionCh
 		if (pr?.state === "closed") {
 			return { run: false, reason: `pull request #${prNumber} is closed` };
 		}
-		const login = pr?.user?.login;
-		if (!login) {
-			return { run: false, reason: `${eventName} payload missing author login` };
-		}
-		const perm = await checkPermission(login);
-		if (!hasWritePermission(perm)) {
-			return { run: false, reason: `PR author "${login}" does not have write permission` };
-		}
+		// Every non-draft PR is auto-reviewed, whoever wrote it. The PR branch is
+		// only read, never built or executed, so the author needs no permission.
+		const login = pr?.user?.login ?? "unknown author";
 		return {
 			run: true,
 			source: "pull_request",

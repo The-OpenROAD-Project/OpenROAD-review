@@ -16,8 +16,8 @@ The action's `gate` step decides whether a run should proceed:
   the commenter has write-or-higher repository permission (`admin`, `maintain`,
   or `write`). Draft PRs are allowed for `/review`.
 - **Auto-review (`pull_request_target` or `pull_request` on `opened`,
-  `reopened`, `ready_for_review`):** runs when `auto_review` is `"true"`, the PR
-  is not a draft, and the PR author has write-or-higher repository permission.
+  `reopened`, `ready_for_review`):** runs when `auto_review` is `"true"` and the PR
+  is not a draft, whoever the author is, fork PRs included.
 - **Explicit override (`pr_number` input):** runs for that PR number without a
   permission gate (useful for `workflow_dispatch`).
 - Everything else is skipped cleanly with a workflow notice and `outputs.ran`
@@ -52,7 +52,7 @@ The action's `gate` step decides whether a run should proceed:
 |---|---|---|
 | `pr_number` | empty | Optional PR number override (e.g. `workflow_dispatch`). Empty lets the gate resolve the PR from the event. |
 | `checkout_path` | empty | Optional path to an existing `fetch-depth: 0` PR checkout relative to `GITHUB_WORKSPACE`. Empty lets the action check out the PR itself into `_openroad-review-target`. The checkout is only read; it must be a subdirectory, never `.`, and no other step should run inside it. |
-| `auto_review` | `"true"` | Auto-review non-draft PRs from write-access authors on `opened`, `reopened`, and `ready_for_review`. |
+| `auto_review` | `"true"` | Auto-review every non-draft PR, whoever the author, on `opened`, `reopened`, and `ready_for_review`. |
 | `app_id` | empty | Optional GitHub App ID or Client ID. See [docs/github-app.md](github-app.md). |
 | `private_key` | empty | Optional GitHub App private key PEM paired with `app_id`. |
 | `model` | `google/gemini-4-neon` | `provider/model-id`. |
@@ -71,9 +71,9 @@ Outputs:
 
 ### A. Public repository (auto-review + `/review` comments)
 
-Use `pull_request_target` and `issue_comment` so fork PRs can also be reviewed
-when a maintainer comments `/review`, while trusted authors get automatic
-reviews on open or ready-for-review:
+Use `pull_request_target` and `issue_comment` so every non-draft PR, fork PRs
+included, gets an automatic review on open or ready-for-review, and a
+maintainer can comment `/review` to request a re-review:
 
 ```yaml
 # .github/workflows/ai-review.yml
@@ -216,9 +216,9 @@ you call it at is the version you get. Secrets: `GEMINI_API_KEY`,
   workflow grants `GITHUB_TOKEN` only `contents: read` while the minted App
   token performs all PR writes.
 - **Write-permission gate and pinned head SHA:** before checking out the PR or
-  calling a model, the gate verifies that the `/review` commenter (or
-  auto-reviewed PR author) has write-or-higher repository permission via the
-  GitHub collaborators API and resolves the exact PR `head_sha`. The action
+  calling a model, the gate verifies that the `/review` commenter has
+  write-or-higher repository permission via the GitHub collaborators API (an
+  auto-review runs for any author, since the PR is only read) and resolves the exact PR `head_sha`. The action
   checks out that exact commit SHA (never the mutable `refs/pull/N/head` ref)
   and passes `--expect-head <sha>` to the CLI, which fails if the resolved PR
   head or checkout `HEAD` differs.
