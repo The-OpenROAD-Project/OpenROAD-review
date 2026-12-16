@@ -167,7 +167,13 @@ commit SHA with a version comment, e.g.
 `.github/workflows/pr-review.yml` wraps the composite action with job-level
 filtering for `pull_request_target` (when `auto_review` is `true` and the PR is
 not a draft) and `/review` `issue_comment` events, per-PR concurrency, and
-artifact upload for `review.md` and `findings.json`. Calling it at `@v1` keeps
+artifact upload for `review.md`, `findings.json` and the per-stage
+`transcripts/*.json` (every message, thought summary, tool call and tool
+result). The action runs the CLI with `--trace`, so the job log shows each tool
+call with its arguments and the model's thought summaries as they happen, and
+the job summary gets a per-stage table of time, tool calls, tokens and cost.
+Model output in the log has workflow commands (`::cmd::`, `##[cmd]`)
+neutralised, since it is shaped by untrusted PR content. Calling it at `@v1` keeps
 workflow-level changes in one place across repositories. It declares
 `permissions: contents: read` for the recommended GitHub App setup (callers
 without an App should invoke the composite action directly with write

@@ -49,7 +49,10 @@ export interface StageRun<S extends TSchema> {
 
 export type StageEvent =
 	| { type: "start"; stage: string }
-	| { type: "tool"; stage: string; tool: string }
+	| { type: "tool"; stage: string; tool: string; args?: unknown }
+	| { type: "tool_error"; stage: string; tool: string; message: string }
+	/** The model's thought summary or interim prose, one event per assistant message block. */
+	| { type: "thought" | "text"; stage: string; text: string }
 	| { type: "end"; stage: string; usage: StageUsage };
 
 export interface Engine {
@@ -227,6 +230,13 @@ export const PI_TOOLS_TEXT = piToolsText({ allowExec: false, hasSkills: false })
 export const PI_ANSWER_TEXT =
 	"Your answer is the arguments you pass to the `submit` tool, called once at the end. Prose outside `submit` is ignored.";
 
+/** The text of a tool result (`{ content: [{ type: "text", text }] }`), for error reporting. */
+function toolResultText(result: unknown): string {
+	const content = (result as { content?: { type?: string; text?: string }[] } | undefined)?.content;
+	if (Array.isArray(content)) return content.map((c) => (c.type === "text" ? (c.text ?? "") : "")).join("\n");
+	return typeof result === "string" ? result : JSON.stringify(result ?? "");
+}
+
 /** Runs one stage as one pi agent session. Nothing from the user's pi setup is loaded. */
 export async function runPiStage<S extends TSchema>(spec: StageSpec<S>, onEvent?: (e: StageEvent) => void): Promise<StageRun<S>> {
 	const started = performance.now();
@@ -262,7 +272,16 @@ export async function runPiStage<S extends TSchema>(spec: StageSpec<S>, onEvent?
 				session.subscribe((event) => {
 					if (event.type === "tool_execution_start") {
 						usage.tools[event.toolName] = (usage.tools[event.toolName] ?? 0) + 1;
-						onEvent?.({ type: "tool", stage: spec.name, tool: event.toolName });
+						onEvent?.({ type: "tool", stage: spec.name, tool: event.toolName, args: event.args });
+					} else if (event.type === "tool_execution_end" && event.isError) {
+						onEvent?.({ type: "tool_error", stage: spec.name, tool: event.toolName, message: toolResultText(event.result) });
+					} else if (event.type === "message_end" && event.message.role === "assistant") {
+						for (const block of event.message.content) {
+							if (block.type === "thinking" && block.thinking.trim() && !block.redacted)
+								onEvent?.({ type: "thought", stage: spec.name, text: block.thinking });
+							else if (block.type === "text" && block.text.trim())
+								onEvent?.({ type: "text", stage: spec.name, text: block.text });
+						}
 					}
 				});
 				await session.prompt(spec.task);
