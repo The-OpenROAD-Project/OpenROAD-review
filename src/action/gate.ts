@@ -82,7 +82,8 @@ export function isReviewCommand(body: string | undefined): boolean {
 		.split(/\r?\n/)
 		.map((line) => line.trim())
 		.find((line) => line.length > 0);
-	return firstLine !== undefined && firstLine.toLowerCase() === "/review";
+	// Accept trailing text so "/review please" also works.
+	return firstLine !== undefined && firstLine.toLowerCase().startsWith("/review");
 }
 
 /**
