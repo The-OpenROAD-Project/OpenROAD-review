@@ -104,8 +104,9 @@ jobs:
       OPENROAD_REVIEW_APP_PRIVATE_KEY: ${{ secrets.OPENROAD_REVIEW_APP_PRIVATE_KEY }}
 ```
 
-Write-access contributors trigger reviews automatically when opening a
-non-draft PR (toggled by `auto_review`) or on demand by commenting `/review`
+Every non-draft PR, fork PRs included, is reviewed automatically when opened,
+reopened or marked ready for review (toggled by `auto_review`). Contributors
+with write access can also comment `/review` to request a review on demand
 (including on drafts). The reusable workflow handles event filtering, per-PR
 concurrency, read-only PR checkout, comment reactions (`👀` → `🚀`/`😕`), the
 neutral `OpenROAD Review` check run, and minimizing earlier bot reviews as

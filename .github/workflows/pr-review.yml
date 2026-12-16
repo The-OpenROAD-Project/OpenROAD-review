@@ -9,7 +9,7 @@ on:
         type: string
         default: ""
       auto_review:
-        description: Auto-review PRs opened/reopened/ready_for_review by write-access authors
+        description: Auto-review every non-draft PR on opened/reopened/ready_for_review, whoever the author
         required: false
         type: boolean
         default: true
