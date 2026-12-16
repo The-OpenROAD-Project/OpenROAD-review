@@ -175,6 +175,8 @@ runs:
           "--expect-head" "${HEAD_SHA}"
           "--model" "${INPUT_MODEL}"
           "--thinking" "${INPUT_THINKING}"
+          # Audit log: every tool call, thought summary and interim message.
+          "--trace"
         )
         if [ -n "${INPUT_PROFILE}" ]; then
           case "${INPUT_PROFILE}" in

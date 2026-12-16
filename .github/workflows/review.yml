@@ -26,9 +26,21 @@ jobs:
           persist-credentials: false
 
       - name: Review
+        id: review
         uses: ./_openroad-review
         with:
           auto_review: false
           app_id: ${{ vars.OPENROAD_REVIEW_APP_ID }}
           private_key: ${{ secrets.OPENROAD_REVIEW_APP_PRIVATE_KEY }}
           gemini_api_key: ${{ secrets.GEMINI_API_KEY }}
+
+      - name: Upload review draft and transcripts
+        if: ${{ always() && steps.review.outputs.ran == 'true' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: openroad-review-pr-${{ github.event.issue.number }}
+          path: |
+            ${{ runner.temp }}/openroad-review/runs/**/review.md
+            ${{ runner.temp }}/openroad-review/runs/**/findings.json
+            ${{ runner.temp }}/openroad-review/runs/**/transcripts/*.json
+          if-no-files-found: ignore
