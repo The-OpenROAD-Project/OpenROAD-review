@@ -110,4 +110,5 @@ jobs:
           path: |
             ${{ runner.temp }}/openroad-review/runs/**/review.md
             ${{ runner.temp }}/openroad-review/runs/**/findings.json
+            ${{ runner.temp }}/openroad-review/runs/**/transcripts/*.json
           if-no-files-found: ignore

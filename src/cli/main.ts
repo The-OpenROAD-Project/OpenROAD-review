@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 /** The `openroad-review` command. */
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { runBench } from "../bench/bench.ts";
@@ -21,6 +21,7 @@ import { parsePrArg, parseRange, resolveTarget, type TargetSpec } from "../sourc
 import { CONFIG_PATH, loadConfig, profileDir, REPO_ROOT } from "./config.ts";
 import { renderSummary } from "./render.ts";
 import { runDirFor, writeRun } from "./runs.ts";
+import { stepSummary, traceLines } from "./trace.ts";
 
 const HELP = `openroad-review ${TOOL_VERSION}: generalized solo-agent AI code reviewer. Writes a draft by default; posts to GitHub only with --post.
 
@@ -47,6 +48,7 @@ Options:
   --post               post findings as a GitHub PR COMMENT review with inline comments (PR targets only)
   --cases <file>       benchmark cases (default bench/openroad/cases.json)
   --json               print findings.json to stdout instead of the summary
+  --trace              log every tool call, thought summary and interim message (audit log; CI uses it)
 
 Config: ${CONFIG_PATH}
 Keys:   GEMINI_API_KEY (default models), ANTHROPIC_API_KEY or OPENAI_API_KEY for other providers.`;
@@ -142,6 +144,7 @@ async function main(argv: string[]): Promise<number> {
 			"trust-head-docs": { type: "boolean" },
 			post: { type: "boolean" },
 			json: { type: "boolean" },
+			trace: { type: "boolean" },
 			help: { type: "boolean", short: "h" },
 			version: { type: "boolean" },
 		},
@@ -247,6 +250,7 @@ async function main(argv: string[]): Promise<number> {
 		allowExec,
 		trustHeadDocs: Boolean(values["trust-head-docs"]),
 		onEvent: (e) => {
+			if (values.trace) for (const line of traceLines(e)) log(`    ${line}`);
 			if (e.type === "start") log(`  … ${e.stage}`);
 			if (e.type === "end")
 				log(
@@ -256,6 +260,8 @@ async function main(argv: string[]): Promise<number> {
 	});
 	const dir = runDirFor(cfg.runsDir, output.result.target, output.result.started_at);
 	writeRun(dir, output);
+	const summaryFile = process.env.GITHUB_STEP_SUMMARY;
+	if (values.trace && summaryFile) appendFileSync(summaryFile, stepSummary(output.result));
 
 	const failed = output.result.usage.find((u) => u.error);
 	if (failed) {

@@ -159,6 +159,7 @@ openroad-review 12345 --model anthropic/claude-sonnet-4-5 --thinking medium
 openroad-review 12345 --allow-exec          # local: let it run targeted tests
 openroad-review 12345 --post                # post a COMMENT review with inline comments
 openroad-review 12345 --json                # findings.json on stdout
+openroad-review 12345 --trace               # log tool calls and thought summaries as they happen
 openroad-review config                      # print the resolved configuration
 ```
 
