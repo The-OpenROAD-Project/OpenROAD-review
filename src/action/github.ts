@@ -173,9 +173,9 @@ export class GitHubClient {
 	async createCommentReview(
 		repo: string,
 		prNumber: number,
-		params: { commit_id?: string; body: string },
+		body: string,
 	): Promise<void> {
-		await this.rest("POST", `/repos/${repo}/pulls/${prNumber}/reviews`, { ...params, event: "COMMENT" });
+		await this.rest("POST", `/repos/${repo}/pulls/${prNumber}/reviews`, { body, event: "COMMENT" });
 	}
 
 	async graphql<T>(query: string, variables?: Record<string, unknown>): Promise<T> {

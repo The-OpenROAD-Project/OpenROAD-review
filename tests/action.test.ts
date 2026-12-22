@@ -576,6 +576,7 @@ describe("check-run formatting", () => {
 		expect(formatCheckRunTitle("success", makeRunResult([]))).toBe("No correctness findings");
 		expect(formatCheckRunTitle("failure", makeRunResult([]))).toBe("Review did not complete");
 		expect(formatCheckRunTitle("cancelled", undefined)).toBe("Review did not complete");
+		expect(formatCheckRunTitle("timed_out", undefined)).toBe("Review timed out");
 		expect(formatCheckRunTitle("success", undefined)).toBe("Review did not complete");
 	});
 
@@ -816,16 +817,16 @@ describe("finalize minimization selection and runFinalize", () => {
 	});
 
 	test("reviewStatus separates timeouts from failures and from cancelled runs", () => {
-		const before = new Date(999_000);
-		const after = new Date(1_000_000);
-		expect(reviewStatus("success", 1000, after)).toBe("success");
-		// The step stopped itself, the job was killed, or the checkout never ended.
-		expect(reviewStatus("failure", 1000, after)).toBe("timed_out");
-		expect(reviewStatus("cancelled", 1000, after)).toBe("timed_out");
-		expect(reviewStatus("skipped", 1000, after)).toBe("timed_out");
-		expect(reviewStatus("failure", 1000, before)).toBe("failure");
-		expect(reviewStatus("cancelled", 1000, before)).toBe("cancelled");
-		expect(reviewStatus("skipped", 1000, before)).toBe("cancelled");
+		const run = { reviewOutcome: "skipped", reviewTimedOut: false, checkoutOutcome: "success", pastDeadline: true };
+		expect(reviewStatus({ ...run, reviewOutcome: "success" })).toBe("success");
+		expect(reviewStatus({ ...run, reviewOutcome: "failure", reviewTimedOut: true })).toBe("timed_out");
+		expect(reviewStatus({ ...run, reviewOutcome: "failure" })).toBe("failure");
+		// Cancelled just before the deadline, finalized just after it.
+		expect(reviewStatus({ ...run, reviewOutcome: "cancelled" })).toBe("cancelled");
+		// The review step never ran because the checkout failed, hung, or was cancelled.
+		expect(reviewStatus({ ...run, checkoutOutcome: "failure" })).toBe("failure");
+		expect(reviewStatus({ ...run, checkoutOutcome: "cancelled" })).toBe("timed_out");
+		expect(reviewStatus({ ...run, checkoutOutcome: "cancelled", pastDeadline: false })).toBe("cancelled");
 	});
 
 	/** Finalize env of an automatic run: no triggering comment and no check run. */
@@ -840,11 +841,14 @@ describe("finalize minimization selection and runFinalize", () => {
 		HEAD_SHA: "9d8aaef39d04749a9a64054d0f4d692dc6dfedb1",
 		COMMENT_ID: "",
 		CHECK_RUN_ID: "",
+		CHECKOUT_OUTCOME: "success",
+		REVIEW_OUTCOME: "failure",
+		REVIEW_TIMED_OUT: "true",
 		DEADLINE: "1000",
 		OPENROAD_REVIEW_HOME: "/nonexistent/path",
 	};
 
-	async function finalizeAutoRun(env: Record<string, string>, nowSeconds: number, failures = 0) {
+	async function finalizeAutoRun(env: Record<string, string> = {}, failures = 0) {
 		const calls: RecordedRequest[] = [];
 		const sleeps: number[] = [];
 		const { logger, warnings } = makeLogger();
@@ -855,7 +859,7 @@ describe("finalize minimization selection and runFinalize", () => {
 				return calls.length <= failures ? jsonResponse({ message: "bad gateway" }, 502) : jsonResponse({ id: 1 });
 			},
 			logger,
-			now: () => new Date(nowSeconds * 1000),
+			now: () => new Date(1_000_000),
 			sleep: async (ms) => {
 				sleeps.push(ms);
 			},
@@ -864,14 +868,14 @@ describe("finalize minimization selection and runFinalize", () => {
 	}
 
 	test("runFinalize posts a timeout notice for an automatic run", async () => {
-		const { summary, calls, warnings } = await finalizeAutoRun({ REVIEW_OUTCOME: "failure" }, 1000);
+		const { summary, calls, warnings } = await finalizeAutoRun();
 		expect(warnings).toEqual([]);
 		expect(summary.noticePosted).toBe(true);
 		expect(calls).toHaveLength(1);
 		expect(calls[0]).toMatchObject({
 			method: "POST",
 			url: "https://api.example.test/repos/org/repo/pulls/42/reviews",
-			body: { event: "COMMENT", commit_id: autoRunEnv.HEAD_SHA },
+			body: { event: "COMMENT" },
 		});
 		const { body } = calls[0]!.body as { body: string };
 		expect(body).toContain("Review timed out");
@@ -881,32 +885,50 @@ describe("finalize minimization selection and runFinalize", () => {
 		expect(body).toContain(REVIEW_MARKER);
 	});
 
-	test("runFinalize posts a failure notice when the review fails before the deadline", async () => {
-		const { calls } = await finalizeAutoRun({ REVIEW_OUTCOME: "failure" }, 900);
-		expect((calls[0]!.body as { body: string }).body).toContain("Review did not complete");
+	test("runFinalize posts a failure notice when the review or the checkout fails", async () => {
+		const failures: Record<string, string>[] = [
+			{ REVIEW_TIMED_OUT: "" },
+			{ REVIEW_TIMED_OUT: "", REVIEW_OUTCOME: "skipped", CHECKOUT_OUTCOME: "failure" },
+		];
+		for (const env of failures) {
+			const { calls } = await finalizeAutoRun(env);
+			expect((calls[0]!.body as { body: string }).body).toContain("Review did not complete");
+		}
+	});
+
+	test("runFinalize reports a timed-out /review on the check run, the comment, and the pull request", async () => {
+		const { calls } = await finalizeAutoRun({ COMMENT_ID: "555", CHECK_RUN_ID: "8888" });
+		expect(calls.map((c) => c.url.replace("https://api.example.test/repos/org/repo", ""))).toEqual([
+			"/check-runs/8888",
+			"/issues/comments/555/reactions",
+			"/pulls/42/reviews",
+		]);
+		expect(calls[0]!.body).toMatchObject({ conclusion: "neutral", output: { title: "Review timed out" } });
+		expect(calls[1]!.body).toEqual({ content: "confused" });
 	});
 
 	test("runFinalize retries the notice and gives up after three attempts", async () => {
-		const recovered = await finalizeAutoRun({ REVIEW_OUTCOME: "failure" }, 1000, 2);
+		const recovered = await finalizeAutoRun({}, 2);
 		expect(recovered.summary.noticePosted).toBe(true);
 		expect(recovered.sleeps).toEqual([10_000, 20_000]);
 
-		const lost = await finalizeAutoRun({ REVIEW_OUTCOME: "failure" }, 1000, 3);
+		const lost = await finalizeAutoRun({}, 3);
 		expect(lost.summary.noticePosted).toBe(false);
 		expect(lost.calls).toHaveLength(3);
 		expect(lost.warnings).toHaveLength(3);
 	});
 
 	test("runFinalize posts no notice for a replaced run, a dry run, or a review that was already posted", async () => {
-		expect((await finalizeAutoRun({ REVIEW_OUTCOME: "cancelled" }, 900)).calls).toEqual([]);
-		expect((await finalizeAutoRun({ REVIEW_OUTCOME: "failure", INPUT_POST: "false" }, 1000)).calls).toEqual([]);
+		expect((await finalizeAutoRun({ REVIEW_OUTCOME: "cancelled", REVIEW_TIMED_OUT: "" })).calls).toEqual([]);
+		expect((await finalizeAutoRun({ INPUT_POST: "false" })).calls).toEqual([]);
+		expect((await finalizeAutoRun({ INPUT_POST: "TRUE" })).calls).toEqual([]);
 
 		const home = mkdtempSync(join(tmpdir(), "or-finalize-posted-"));
 		try {
 			const runDir = join(home, "runs", "pr-42", "9d8aaef39d04-20261220-084300");
 			mkdirSync(runDir, { recursive: true });
 			writeFileSync(join(runDir, "posted.json"), JSON.stringify({ review_id: 200 }));
-			const { calls } = await finalizeAutoRun({ REVIEW_OUTCOME: "failure", OPENROAD_REVIEW_HOME: home }, 1000);
+			const { calls } = await finalizeAutoRun({ OPENROAD_REVIEW_HOME: home });
 			expect(calls).toEqual([]);
 		} finally {
 			rmSync(home, { recursive: true, force: true });

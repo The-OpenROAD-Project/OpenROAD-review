@@ -4,7 +4,8 @@ OpenROAD-review runs in CI as a composite action (directly or through the
 reusable workflow `.github/workflows/pr-review.yml`). It gates incoming events,
 checks out the PR head branch, runs the read-only solo reviewer using base-branch
 docs and skills, posts a non-blocking `COMMENT` review with inline findings, and
-reports status through reactions and a neutral check run.
+reports status through reactions, a neutral check run, and a notice when a review
+times out or fails.
 
 ## Triggers and gating
 
@@ -37,12 +38,12 @@ The action's `gate` step decides whether a run should proceed:
   counts, model, cost, and a link to the posted review. Automatic
   `pull_request_target` runs skip it: their Actions job already shows on the PR
   head commit, so it would be a duplicate.
-- **Timeout and failure notice:** when the review passes `timeout_minutes` or
-  fails, `finalize` posts a `COMMENT` review that says so, with a link to the
-  workflow run. This covers automatic runs, which have no reaction or check run.
-  The next successful review minimizes the notice. A cancelled run posts no
-  notice, because a newer run replaced it or someone stopped it. `post: "false"`
-  also turns the notice off.
+- **Timeout and failure notice:** when the review passes `timeout_minutes`, or
+  the review or the PR checkout fails, `finalize` posts a `COMMENT` review that
+  says so, with a link to the workflow run. This covers automatic runs, which
+  have no reaction or check run. The next successful review minimizes the
+  notice. A cancelled run posts no notice, because a newer run replaced it or
+  someone stopped it. `post: "false"` also turns the notice off.
 - **Job status:** a failed or timed-out review does not fail the workflow job.
   If GitHub refuses an inline comment placement, the review is posted with every
   finding in the body, and other posting errors are retried twice.
@@ -64,7 +65,7 @@ The action's `gate` step decides whether a run should proceed:
 | `thinking` | `high` | `off`, `low`, `medium`, `high`. |
 | `profile` | empty | Optional profile overlay; empty means in-repo docs and skills only. |
 | `post` | `"true"` | `"false"` runs a dry run that only writes `review.md` and `findings.json`. |
-| `timeout_minutes` | `"25"` | Minutes the review may take, PR checkout included, before the action stops it and posts a timeout notice. Set the job's `timeout-minutes` at least 5 higher. |
+| `timeout_minutes` | `"25"` | Minutes the review may take, PR checkout included, before the action stops it and posts a timeout notice. Set the job's `timeout-minutes` at least 5 higher. With `app_id`, stay at 50 or below, because the App token expires after one hour. |
 | `github_token` | `github.token` | Fallback token when `app_id` is empty. Needs `contents: read`, `pull-requests: write`, `checks: write`, `issues: write`. |
 | `gemini_api_key` / `anthropic_api_key` / `openai_api_key` | empty | API key for the chosen model provider. |
 

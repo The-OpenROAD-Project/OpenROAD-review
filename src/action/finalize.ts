@@ -50,14 +50,22 @@ export interface FinalizeSummary {
 export type ReviewStatus = "success" | "timed_out" | "failure" | "cancelled";
 
 /**
- * Classifies the review step's outcome. The step stops itself at `deadline`
- * and reports `failure`; a job killed after `deadline` reports `cancelled`, or
- * `skipped` when it never got past the PR checkout. All three are timeouts.
+ * Classifies a run from its step outcomes. The review step stops itself at the
+ * deadline and says so, so a cancelled review step was replaced or stopped by a
+ * person. Nothing stops a PR checkout that hangs except the job's own limit,
+ * which reports it as cancelled after the deadline.
  */
-export function reviewStatus(outcome: string, deadline: number | undefined, now: Date): ReviewStatus {
-	if (outcome === "success") return "success";
-	if (deadline !== undefined && now.getTime() / 1000 >= deadline) return "timed_out";
-	return outcome === "failure" ? "failure" : "cancelled";
+export function reviewStatus(run: {
+	reviewOutcome: string;
+	reviewTimedOut: boolean;
+	checkoutOutcome: string;
+	pastDeadline: boolean;
+}): ReviewStatus {
+	if (run.reviewOutcome === "success") return "success";
+	if (run.reviewOutcome === "failure") return run.reviewTimedOut ? "timed_out" : "failure";
+	if (run.checkoutOutcome === "failure") return "failure";
+	if (run.checkoutOutcome === "cancelled" && run.pastDeadline) return "timed_out";
+	return "cancelled";
 }
 
 /** Review body that tells PR readers why no findings were posted. */
@@ -228,12 +236,15 @@ export async function runFinalize(opts: RunFinalizeOptions = {}): Promise<Finali
 	const gh = GitHubClient.fromEnv(env, opts.fetchFn);
 
 	const repo = env.GITHUB_REPOSITORY ?? "";
-	const status = reviewStatus(
-		(env.REVIEW_OUTCOME ?? "").trim().toLowerCase(),
-		parsePositiveInt(env.DEADLINE),
-		now(),
-	);
-	const post = (env.INPUT_POST ?? "false").trim().toLowerCase() === "true";
+	const deadline = parsePositiveInt(env.DEADLINE);
+	const status = reviewStatus({
+		reviewOutcome: env.REVIEW_OUTCOME ?? "",
+		reviewTimedOut: env.REVIEW_TIMED_OUT === "true",
+		checkoutOutcome: env.CHECKOUT_OUTCOME ?? "",
+		pastDeadline: deadline !== undefined && now().getTime() / 1000 >= deadline,
+	});
+	// Same test as the review step in action.yml, so both agree on a dry run.
+	const post = env.INPUT_POST === "true";
 	const prNumber = parsePositiveInt(env.PR_NUMBER);
 	const commentId = parsePositiveInt(env.COMMENT_ID);
 	const checkRunId = parsePositiveInt(env.CHECK_RUN_ID);
@@ -283,15 +294,14 @@ export async function runFinalize(opts: RunFinalizeOptions = {}): Promise<Finali
 	// A run that stopped after posting its review has nothing left to report, and
 	// a cancelled run was either replaced by a newer one or stopped on purpose.
 	if ((status === "timed_out" || status === "failure") && post && !posted && prNumber !== undefined && repo) {
-		const headSha = env.HEAD_SHA?.trim() || undefined;
 		const body = formatIncompleteNotice(status, {
-			headSha,
+			headSha: env.HEAD_SHA,
 			timeoutMinutes: parsePositiveInt(env.INPUT_TIMEOUT_MINUTES),
 			runUrl: workflowRunUrl(env),
 		});
 		for (let attempt = 1; !summary.noticePosted && attempt <= NOTICE_ATTEMPTS; attempt++) {
 			try {
-				await gh.createCommentReview(repo, prNumber, { commit_id: headSha, body });
+				await gh.createCommentReview(repo, prNumber, body);
 				summary.noticePosted = true;
 			} catch (err) {
 				logger.warning(
