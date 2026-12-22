@@ -65,7 +65,7 @@ The action's `gate` step decides whether a run should proceed:
 | `thinking` | `high` | `off`, `low`, `medium`, `high`. |
 | `profile` | empty | Optional profile overlay; empty means in-repo docs and skills only. |
 | `post` | `"true"` | `"false"` runs a dry run that only writes `review.md` and `findings.json`. |
-| `timeout_minutes` | `"25"` | Minutes the review may take, PR checkout included, before the action stops it and posts a timeout notice. Set the job's `timeout-minutes` at least 5 higher. With `app_id`, stay at 50 or below, because the App token expires after one hour. |
+| `timeout_minutes` | `"25"` | Minutes from the start of the action until it stops the review and posts a timeout notice. The PR checkout counts, but only the job's `timeout-minutes` can stop a checkout that hangs. Set that job limit at least 5 higher, plus the time of any earlier steps. With `app_id`, keep the job limit at 55 or below, because the App token expires after one hour. |
 | `github_token` | `github.token` | Fallback token when `app_id` is empty. Needs `contents: read`, `pull-requests: write`, `checks: write`, `issues: write`. |
 | `gemini_api_key` / `anthropic_api_key` / `openai_api_key` | empty | API key for the chosen model provider. |
 

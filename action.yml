@@ -59,11 +59,12 @@ inputs:
     default: "true"
   timeout_minutes:
     description: >-
-      Minutes the review may take, PR checkout included, before the action stops
-      it and posts a "timed out" notice on the pull request. Set the job's
-      timeout-minutes at least 5 higher, so the notice is posted before GitHub
-      kills the job. With app_id, stay at 50 or below: the App token that posts
-      the notice expires after one hour.
+      Minutes from the start of the action until it stops the review and posts a
+      "timed out" notice on the pull request. The PR checkout counts, but only
+      the job's timeout-minutes can stop a checkout that hangs. Set that job
+      limit at least 5 higher, plus the time of any earlier steps, so the notice
+      is posted before GitHub kills the job. With app_id, keep the job limit at
+      55 or below: the App token that posts the notice expires after one hour.
     required: false
     default: "25"
   github_token:

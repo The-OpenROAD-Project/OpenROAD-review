@@ -877,12 +877,21 @@ describe("finalize minimization selection and runFinalize", () => {
 			url: "https://api.example.test/repos/org/repo/pulls/42/reviews",
 			body: { event: "COMMENT" },
 		});
+		// GitHub can refuse a commit that a force-push removed from the PR.
+		expect(calls[0]!.body).not.toHaveProperty("commit_id");
 		const { body } = calls[0]!.body as { body: string };
 		expect(body).toContain("Review timed out");
 		expect(body).toContain("9d8aaef39d04 did not finish within the 30-minute limit");
 		expect(body).toContain("https://github.com/org/repo/actions/runs/999");
 		// The marker lets the next successful review minimize the notice.
 		expect(body).toContain(REVIEW_MARKER);
+	});
+
+	test("runFinalize posts a timeout notice when the job limit stopped a checkout that hung", async () => {
+		const hung = { REVIEW_OUTCOME: "skipped", REVIEW_TIMED_OUT: "", CHECKOUT_OUTCOME: "cancelled" };
+		const { calls } = await finalizeAutoRun(hung);
+		expect((calls[0]!.body as { body: string }).body).toContain("Review timed out");
+		expect((await finalizeAutoRun({ ...hung, DEADLINE: "1001" })).calls).toEqual([]);
 	});
 
 	test("runFinalize posts a failure notice when the review or the checkout fails", async () => {
