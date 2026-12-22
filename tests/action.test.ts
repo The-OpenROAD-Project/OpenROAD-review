@@ -6,6 +6,7 @@ import {
 	findLatestRunDir,
 	formatCheckRunSummary,
 	formatCheckRunTitle,
+	reviewStatus,
 	runFinalize,
 	selectOutdatedBotNodeIds,
 } from "../src/action/finalize.ts";
@@ -384,9 +385,11 @@ describe("runGate end-to-end with fake fetch", () => {
 					GITHUB_EVENT_PATH: eventPath,
 					GITHUB_OUTPUT: outputPath,
 					INPUT_AUTO_REVIEW: "false",
+					INPUT_TIMEOUT_MINUTES: "25",
 				},
 				fetchFn: fakeFetch,
 				logger,
+				now: () => new Date(1_000_900),
 			});
 
 			expect(warnings).toEqual([]);
@@ -396,6 +399,7 @@ describe("runGate end-to-end with fake fetch", () => {
 				headSha: "deadbeef1234",
 				commentId: 555,
 				checkRunId: 8888,
+				deadline: 2500,
 			});
 
 			const outputText = readFileSync(outputPath, "utf8");
@@ -404,6 +408,7 @@ describe("runGate end-to-end with fake fetch", () => {
 			expect(outputText).toContain("head_sha=deadbeef1234\n");
 			expect(outputText).toContain("comment_id=555\n");
 			expect(outputText).toContain("check_run_id=8888\n");
+			expect(outputText).toContain("deadline=2500\n");
 
 			const reactionCall = calls.find((c) => c.url.endsWith("/reactions"));
 			expect(reactionCall?.body).toEqual({ content: "eyes" });
@@ -449,6 +454,7 @@ describe("runGate end-to-end with fake fetch", () => {
 					GITHUB_EVENT_NAME: "issue_comment",
 					GITHUB_EVENT_PATH: eventPath,
 					GITHUB_OUTPUT: outputPath,
+					INPUT_TIMEOUT_MINUTES: "25",
 				},
 				fetchFn: fakeFetch,
 				logger,
@@ -482,6 +488,7 @@ describe("runGate end-to-end with fake fetch", () => {
 					GITHUB_REPOSITORY: "org/repo",
 					GITHUB_EVENT_NAME: "workflow_dispatch",
 					INPUT_PR_NUMBER: "99",
+					INPUT_TIMEOUT_MINUTES: "25",
 					GITHUB_OUTPUT: outputPath,
 				},
 				fetchFn: fakeFetch,
@@ -495,6 +502,17 @@ describe("runGate end-to-end with fake fetch", () => {
 			expect(out).toContain(`head_sha=${sha}\n`);
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	test("rejects a timeout_minutes that is not a positive integer", async () => {
+		for (const value of ["", "0", "2.5", "soon"]) {
+			const run = runGate({
+				env: { GITHUB_REPOSITORY: "org/repo", INPUT_PR_NUMBER: "42", INPUT_TIMEOUT_MINUTES: value },
+				fetchFn: async () => jsonResponse({ number: 42, state: "open", head: { sha: "cafe" } }),
+				logger: makeLogger().logger,
+			});
+			await expect(run).rejects.toThrow("timeout_minutes must be a positive integer");
 		}
 	});
 
@@ -530,6 +548,7 @@ describe("runGate end-to-end with fake fetch", () => {
 					GITHUB_EVENT_PATH: eventPath,
 					GITHUB_OUTPUT: outputPath,
 					INPUT_AUTO_REVIEW: "true",
+					INPUT_TIMEOUT_MINUTES: "25",
 				},
 				fetchFn: fakeFetch,
 				logger,
@@ -794,5 +813,103 @@ describe("finalize minimization selection and runFinalize", () => {
 		});
 		const reactCall = calls.find((c) => c.url.endsWith("/reactions"));
 		expect(reactCall?.body).toEqual({ content: "confused" });
+	});
+
+	test("reviewStatus separates timeouts from failures and from cancelled runs", () => {
+		const before = new Date(999_000);
+		const after = new Date(1_000_000);
+		expect(reviewStatus("success", 1000, after)).toBe("success");
+		// The step stopped itself, the job was killed, or the checkout never ended.
+		expect(reviewStatus("failure", 1000, after)).toBe("timed_out");
+		expect(reviewStatus("cancelled", 1000, after)).toBe("timed_out");
+		expect(reviewStatus("skipped", 1000, after)).toBe("timed_out");
+		expect(reviewStatus("failure", 1000, before)).toBe("failure");
+		expect(reviewStatus("cancelled", 1000, before)).toBe("cancelled");
+		expect(reviewStatus("skipped", 1000, before)).toBe("cancelled");
+	});
+
+	/** Finalize env of an automatic run: no triggering comment and no check run. */
+	const autoRunEnv = {
+		GH_TOKEN: "tok",
+		GITHUB_API_URL: "https://api.example.test",
+		GITHUB_REPOSITORY: "org/repo",
+		GITHUB_RUN_ID: "999",
+		INPUT_POST: "true",
+		INPUT_TIMEOUT_MINUTES: "30",
+		PR_NUMBER: "42",
+		HEAD_SHA: "9d8aaef39d04749a9a64054d0f4d692dc6dfedb1",
+		COMMENT_ID: "",
+		CHECK_RUN_ID: "",
+		DEADLINE: "1000",
+		OPENROAD_REVIEW_HOME: "/nonexistent/path",
+	};
+
+	async function finalizeAutoRun(env: Record<string, string>, nowSeconds: number, failures = 0) {
+		const calls: RecordedRequest[] = [];
+		const sleeps: number[] = [];
+		const { logger, warnings } = makeLogger();
+		const summary = await runFinalize({
+			env: { ...autoRunEnv, ...env },
+			fetchFn: async (url, init) => {
+				calls.push({ method: init?.method ?? "GET", url, body: JSON.parse(String(init?.body)) });
+				return calls.length <= failures ? jsonResponse({ message: "bad gateway" }, 502) : jsonResponse({ id: 1 });
+			},
+			logger,
+			now: () => new Date(nowSeconds * 1000),
+			sleep: async (ms) => {
+				sleeps.push(ms);
+			},
+		});
+		return { summary, calls, sleeps, warnings };
+	}
+
+	test("runFinalize posts a timeout notice for an automatic run", async () => {
+		const { summary, calls, warnings } = await finalizeAutoRun({ REVIEW_OUTCOME: "failure" }, 1000);
+		expect(warnings).toEqual([]);
+		expect(summary.noticePosted).toBe(true);
+		expect(calls).toHaveLength(1);
+		expect(calls[0]).toMatchObject({
+			method: "POST",
+			url: "https://api.example.test/repos/org/repo/pulls/42/reviews",
+			body: { event: "COMMENT", commit_id: autoRunEnv.HEAD_SHA },
+		});
+		const { body } = calls[0]!.body as { body: string };
+		expect(body).toContain("Review timed out");
+		expect(body).toContain("9d8aaef39d04 did not finish within the 30-minute limit");
+		expect(body).toContain("https://github.com/org/repo/actions/runs/999");
+		// The marker lets the next successful review minimize the notice.
+		expect(body).toContain(REVIEW_MARKER);
+	});
+
+	test("runFinalize posts a failure notice when the review fails before the deadline", async () => {
+		const { calls } = await finalizeAutoRun({ REVIEW_OUTCOME: "failure" }, 900);
+		expect((calls[0]!.body as { body: string }).body).toContain("Review did not complete");
+	});
+
+	test("runFinalize retries the notice and gives up after three attempts", async () => {
+		const recovered = await finalizeAutoRun({ REVIEW_OUTCOME: "failure" }, 1000, 2);
+		expect(recovered.summary.noticePosted).toBe(true);
+		expect(recovered.sleeps).toEqual([10_000, 20_000]);
+
+		const lost = await finalizeAutoRun({ REVIEW_OUTCOME: "failure" }, 1000, 3);
+		expect(lost.summary.noticePosted).toBe(false);
+		expect(lost.calls).toHaveLength(3);
+		expect(lost.warnings).toHaveLength(3);
+	});
+
+	test("runFinalize posts no notice for a replaced run, a dry run, or a review that was already posted", async () => {
+		expect((await finalizeAutoRun({ REVIEW_OUTCOME: "cancelled" }, 900)).calls).toEqual([]);
+		expect((await finalizeAutoRun({ REVIEW_OUTCOME: "failure", INPUT_POST: "false" }, 1000)).calls).toEqual([]);
+
+		const home = mkdtempSync(join(tmpdir(), "or-finalize-posted-"));
+		try {
+			const runDir = join(home, "runs", "pr-42", "9d8aaef39d04-20261220-084300");
+			mkdirSync(runDir, { recursive: true });
+			writeFileSync(join(runDir, "posted.json"), JSON.stringify({ review_id: 200 }));
+			const { calls } = await finalizeAutoRun({ REVIEW_OUTCOME: "failure", OPENROAD_REVIEW_HOME: home }, 1000);
+			expect(calls).toEqual([]);
+		} finally {
+			rmSync(home, { recursive: true, force: true });
+		}
 	});
 });

@@ -27,20 +27,25 @@ The action's `gate` step decides whether a run should proceed:
 
 - **Comment reactions:** when triggered by `/review`, the gate adds 👀 (`eyes`)
   to the comment, and `finalize` adds 🚀 (`rocket`) on success or 😕
-  (`confused`) if the review fails or is cancelled.
+  (`confused`) if the review fails, times out, or is cancelled.
 - **Neutral check run:** for `/review` and `workflow_dispatch` runs, which
   execute against the default branch, the gate creates an in-progress
   `"OpenROAD Review"` check run on the PR head commit, and `finalize` completes
   it with conclusion `neutral` (never failing the PR). The title reports finding
-  counts (for example `"2 bugs, 1 question"`, `"No correctness findings"`, or
-  `"Review did not complete"`), and the summary lists counts, model, cost, and a
-  link to the posted review. Automatic `pull_request_target` runs skip it: their
-  Actions job already shows on the PR head commit, so it would be a duplicate.
-- **Job status:** a failed review does not fail the workflow job; on `/review`
-  runs it shows up as `"Review did not complete"` on the check run and a 😕
-  reaction. If GitHub
-  refuses an inline comment placement, the review is posted with every finding
-  in the body, and other posting errors are retried twice.
+  counts (for example `"2 bugs, 1 question"`, `"No correctness findings"`,
+  `"Review timed out"`, or `"Review did not complete"`), and the summary lists
+  counts, model, cost, and a link to the posted review. Automatic
+  `pull_request_target` runs skip it: their Actions job already shows on the PR
+  head commit, so it would be a duplicate.
+- **Timeout and failure notice:** when the review passes `timeout_minutes` or
+  fails, `finalize` posts a `COMMENT` review that says so, with a link to the
+  workflow run. This covers automatic runs, which have no reaction or check run.
+  The next successful review minimizes the notice. A cancelled run posts no
+  notice, because a newer run replaced it or someone stopped it. `post: "false"`
+  also turns the notice off.
+- **Job status:** a failed or timed-out review does not fail the workflow job.
+  If GitHub refuses an inline comment placement, the review is posted with every
+  finding in the body, and other posting errors are retried twice.
 - **Outdated review minimization:** after a successful posted review, `finalize`
   minimizes earlier OpenROAD-review reviews and their inline comments as
   `OUTDATED` via GraphQL (matched by the hidden `<!-- openroad-review -->`
@@ -59,6 +64,7 @@ The action's `gate` step decides whether a run should proceed:
 | `thinking` | `high` | `off`, `low`, `medium`, `high`. |
 | `profile` | empty | Optional profile overlay; empty means in-repo docs and skills only. |
 | `post` | `"true"` | `"false"` runs a dry run that only writes `review.md` and `findings.json`. |
+| `timeout_minutes` | `"25"` | Minutes the review may take, PR checkout included, before the action stops it and posts a timeout notice. Set the job's `timeout-minutes` at least 5 higher. |
 | `github_token` | `github.token` | Fallback token when `app_id` is empty. Needs `contents: read`, `pull-requests: write`, `checks: write`, `issues: write`. |
 | `gemini_api_key` / `anthropic_api_key` / `openai_api_key` | empty | API key for the chosen model provider. |
 
@@ -209,10 +215,11 @@ comments.
 
 Inputs: `pr_number` (optional string override), `auto_review` (default `true`),
 `app_id`, `model`, `thinking`, `profile`, `post`, `runs_on` (default
-`ubuntu-latest`). The workflow runs the action from its own commit, so the ref
-you call it at is the version you get. Secrets: `GEMINI_API_KEY`,
-`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `OPENROAD_REVIEW_APP_PRIVATE_KEY` (or
-`secrets: inherit` within the same organization).
+`ubuntu-latest`). Each review may take 30 minutes. The workflow runs the action
+from its own commit, so the ref you call it at is the version you get. Secrets:
+`GEMINI_API_KEY`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`,
+`OPENROAD_REVIEW_APP_PRIVATE_KEY` (or `secrets: inherit` within the same
+organization).
 
 ## Security model in CI
 

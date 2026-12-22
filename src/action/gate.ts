@@ -11,6 +11,8 @@ import {
 	defaultLogger,
 	type FetchFn,
 	GitHubClient,
+	parsePositiveInt,
+	workflowRunUrl,
 	writeGithubOutputs,
 } from "./github.ts";
 
@@ -65,6 +67,8 @@ export interface GateResult {
 	headSha?: string;
 	commentId?: number;
 	checkRunId?: number;
+	/** Unix time in seconds at which the review counts as timed out. */
+	deadline?: number;
 	reason: string;
 }
 
@@ -95,14 +99,6 @@ export function hasWritePermission(perm: CollaboratorPermission | null | undefin
 	if (p === "admin" || p === "write") return true;
 	const r = perm.role_name?.toLowerCase();
 	return r === "admin" || r === "maintain" || r === "write";
-}
-
-function parsePositiveInt(raw: string | undefined): number | undefined {
-	if (!raw) return undefined;
-	const trimmed = raw.trim();
-	if (!/^\d+$/.test(trimmed)) return undefined;
-	const n = Number(trimmed);
-	return Number.isSafeInteger(n) && n > 0 ? n : undefined;
 }
 
 export async function decideGate(input: GateInput, checkPermission: PermissionChecker): Promise<GateDecision> {
@@ -198,6 +194,7 @@ export interface RunGateOptions {
 	env?: Record<string, string | undefined>;
 	fetchFn?: FetchFn;
 	logger?: ActionsLogger;
+	now?: () => Date;
 }
 
 function readEventPayload(eventPath: string | undefined): GitHubEventPayload {
@@ -237,6 +234,7 @@ export async function runGate(opts: RunGateOptions = {}): Promise<GateResult> {
 			head_sha: "",
 			comment_id: "",
 			check_run_id: "",
+			deadline: "",
 		});
 		return { run: false, reason };
 	};
@@ -248,6 +246,14 @@ export async function runGate(opts: RunGateOptions = {}): Promise<GateResult> {
 	if (!repo) {
 		throw new Error("GITHUB_REPOSITORY is required");
 	}
+
+	// The review budget starts here so that it covers the PR checkout too.
+	const timeoutMinutes = parsePositiveInt(env.INPUT_TIMEOUT_MINUTES);
+	if (timeoutMinutes === undefined) {
+		throw new Error(`timeout_minutes must be a positive integer, got "${env.INPUT_TIMEOUT_MINUTES ?? ""}"`);
+	}
+	const now = opts.now ?? (() => new Date());
+	const deadline = Math.floor(now().getTime() / 1000) + timeoutMinutes * 60;
 
 	const pr = await gh.getPullRequest(repo, decision.prNumber);
 	if (decision.source !== "explicit" && pr.state !== "open") {
@@ -276,14 +282,11 @@ export async function runGate(opts: RunGateOptions = {}): Promise<GateResult> {
 	let checkRunId: number | undefined;
 	if (!jobShownOnHead) {
 		try {
-			const serverUrl = (env.GITHUB_SERVER_URL || "https://github.com").replace(/\/+$/, "");
-			const runId = env.GITHUB_RUN_ID;
-			const details_url = runId ? `${serverUrl}/${repo}/actions/runs/${runId}` : undefined;
 			const created = await gh.createCheckRun(repo, {
 				name: "OpenROAD Review",
 				head_sha: headSha,
 				status: "in_progress",
-				details_url,
+				details_url: workflowRunUrl(env),
 			});
 			checkRunId = created.id;
 		} catch (err) {
@@ -298,6 +301,7 @@ export async function runGate(opts: RunGateOptions = {}): Promise<GateResult> {
 		head_sha: headSha,
 		comment_id: decision.commentId !== undefined ? String(decision.commentId) : "",
 		check_run_id: checkRunId !== undefined ? String(checkRunId) : "",
+		deadline: String(deadline),
 	});
 
 	return {
@@ -306,6 +310,7 @@ export async function runGate(opts: RunGateOptions = {}): Promise<GateResult> {
 		headSha,
 		commentId: decision.commentId,
 		checkRunId,
+		deadline,
 		reason: decision.reason,
 	};
 }

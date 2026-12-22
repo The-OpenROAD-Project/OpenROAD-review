@@ -109,8 +109,8 @@ reopened or marked ready for review (toggled by `auto_review`). Contributors
 with write access can also comment `/review` to request a review on demand
 (including on drafts). The reusable workflow handles event filtering, per-PR
 concurrency, read-only PR checkout, comment reactions (`👀` → `🚀`/`😕`), the
-neutral `OpenROAD Review` check run, and minimizing earlier bot reviews as
-outdated.
+neutral `OpenROAD Review` check run, a notice on the PR when a review times out
+or fails, and minimizing earlier bot reviews as outdated.
 
 Full inputs, direct composite-action examples, private-org examples, and the CI
 security model are in [docs/ci.md](docs/ci.md); GitHub App setup is in
@@ -204,7 +204,7 @@ Format: [docs/benchmark-format.md](docs/benchmark-format.md). Engines:
 | `src/core/` | The reviewer (`review.ts`), the pi and agy engines, tools and CI guardrails (`tools.ts`), data contracts (`schema.ts`), prompts. |
 | `src/source/` | Target resolution, branch checkout, base-commit guidance discovery, GitHub review posting. |
 | `src/cli/` | Command line, configuration, Markdown rendering, run directories. |
-| `src/action/` | GitHub Action gate, finalize (check run, reactions, outdated review minimization), and minimal GitHub REST/GraphQL client. |
+| `src/action/` | GitHub Action gate, finalize (check run, reactions, timeout and failure notices, outdated review minimization), and minimal GitHub REST/GraphQL client. |
 | `src/bench/` | Benchmark runner and run comparison. |
 | `bench/openroad/` | Benchmark of real OpenROAD bugs. |
 | `action.yml`, `.github/workflows/pr-review.yml`, `app-manifest.json` | GitHub Action, reusable workflow, and GitHub App manifest. |

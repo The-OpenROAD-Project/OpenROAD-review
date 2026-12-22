@@ -57,6 +57,14 @@ inputs:
     description: Post findings as a PR COMMENT review with inline comments. Set to "false" for a dry run.
     required: false
     default: "true"
+  timeout_minutes:
+    description: >-
+      Minutes the review may take, PR checkout included, before the action stops
+      it and posts a "timed out" notice on the pull request. Set the job's
+      timeout-minutes at least 5 higher, so the notice is posted before GitHub
+      kills the job.
+    required: false
+    default: "25"
   github_token:
     description: >-
       Fallback GitHub token used when app_id is not set. Needs contents read,
@@ -114,6 +122,7 @@ runs:
         GH_TOKEN: ${{ steps.app-token.outputs.token || inputs.github_token }}
         INPUT_PR_NUMBER: ${{ inputs.pr_number }}
         INPUT_AUTO_REVIEW: ${{ inputs.auto_review }}
+        INPUT_TIMEOUT_MINUTES: ${{ inputs.timeout_minutes }}
         ACTION_PATH: ${{ github.action_path }}
       working-directory: ${{ github.action_path }}
       run: bun "${ACTION_PATH}/src/action/main.ts" gate
@@ -136,8 +145,8 @@ runs:
     - name: Run OpenROAD-review
       id: review
       if: ${{ steps.gate.outputs.run == 'true' }}
-      # The review is advisory: a failed run is reported on the neutral
-      # "OpenROAD Review" check and with a 😕 reaction, never as a red job.
+      # The review is advisory: a failed or timed-out run is reported with a
+      # notice on the pull request, never as a red job.
       continue-on-error: true
       shell: bash
       env:
@@ -149,6 +158,7 @@ runs:
         ACTION_PATH: ${{ github.action_path }}
         PR_NUMBER: ${{ steps.gate.outputs.pr_number }}
         HEAD_SHA: ${{ steps.gate.outputs.head_sha }}
+        DEADLINE: ${{ steps.gate.outputs.deadline }}
         INPUT_CHECKOUT_PATH: ${{ inputs.checkout_path }}
         INPUT_MODEL: ${{ inputs.model }}
         INPUT_THINKING: ${{ inputs.thinking }}
@@ -188,7 +198,12 @@ runs:
         if [ "${INPUT_POST}" = "true" ]; then
           args+=("--post")
         fi
-        bun "${ACTION_PATH}/src/cli/main.ts" "${args[@]}"
+        remaining=$((DEADLINE - $(date +%s)))
+        if [ "${remaining}" -le 0 ]; then
+          echo "::error::the review time limit passed before the review started"
+          exit 1
+        fi
+        timeout --kill-after=30s "${remaining}s" bun "${ACTION_PATH}/src/cli/main.ts" "${args[@]}"
         echo "review_dir=${OPENROAD_REVIEW_HOME}/runs" >> "${GITHUB_OUTPUT}"
 
     - name: Finalize review
@@ -198,7 +213,10 @@ runs:
         GH_TOKEN: ${{ steps.app-token.outputs.token || inputs.github_token }}
         REVIEW_OUTCOME: ${{ steps.review.outcome }}
         INPUT_POST: ${{ inputs.post }}
+        INPUT_TIMEOUT_MINUTES: ${{ inputs.timeout_minutes }}
         PR_NUMBER: ${{ steps.gate.outputs.pr_number }}
+        HEAD_SHA: ${{ steps.gate.outputs.head_sha }}
+        DEADLINE: ${{ steps.gate.outputs.deadline }}
         COMMENT_ID: ${{ steps.gate.outputs.comment_id }}
         CHECK_RUN_ID: ${{ steps.gate.outputs.check_run_id }}
         OPENROAD_REVIEW_HOME: ${{ runner.temp }}/openroad-review
