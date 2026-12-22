@@ -169,6 +169,15 @@ export class GitHubClient {
 		await this.rest("PATCH", `/repos/${repo}/check-runs/${checkRunId}`, params);
 	}
 
+	/** Posts a body-only `COMMENT` review (never `APPROVE` or `REQUEST_CHANGES`). */
+	async createCommentReview(
+		repo: string,
+		prNumber: number,
+		body: string,
+	): Promise<void> {
+		await this.rest("POST", `/repos/${repo}/pulls/${prNumber}/reviews`, { body, event: "COMMENT" });
+	}
+
 	async graphql<T>(query: string, variables?: Record<string, unknown>): Promise<T> {
 		const res = await this.fetchFn(this.graphqlUrl, {
 			method: "POST",
@@ -280,6 +289,21 @@ export class GitHubClient {
 		`;
 		await this.graphql(mutation, { subjectId });
 	}
+}
+
+/** URL of the current workflow run, when the environment names one. */
+export function workflowRunUrl(env: Record<string, string | undefined>): string | undefined {
+	if (!env.GITHUB_RUN_ID || !env.GITHUB_REPOSITORY) return undefined;
+	const serverUrl = stripTrailingSlash(env.GITHUB_SERVER_URL || "https://github.com");
+	return `${serverUrl}/${env.GITHUB_REPOSITORY}/actions/runs/${env.GITHUB_RUN_ID}`;
+}
+
+export function parsePositiveInt(raw: string | undefined): number | undefined {
+	if (!raw) return undefined;
+	const trimmed = raw.trim();
+	if (!/^\d+$/.test(trimmed)) return undefined;
+	const n = Number(trimmed);
+	return Number.isSafeInteger(n) && n > 0 ? n : undefined;
 }
 
 export interface ActionsLogger {

@@ -67,7 +67,9 @@ jobs:
       group: openroad-review-${{ github.repository }}-${{ inputs.pr_number || github.event.pull_request.number || github.event.issue.number }}
       cancel-in-progress: true
     runs-on: ${{ inputs.runs_on }}
-    timeout-minutes: 30
+    # At least 5 above the timeout_minutes passed below, so the action can report
+    # a timed-out review on the pull request before GitHub kills the job.
+    timeout-minutes: 35
     steps:
       # Run the action from the same commit as this workflow file, so callers
       # pinned to a tag or SHA get a matching action. Fetch anonymously because
@@ -98,6 +100,7 @@ jobs:
           thinking: ${{ inputs.thinking }}
           profile: ${{ inputs.profile }}
           post: ${{ inputs.post }}
+          timeout_minutes: "30"
           gemini_api_key: ${{ secrets.GEMINI_API_KEY }}
           anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
           openai_api_key: ${{ secrets.OPENAI_API_KEY }}
