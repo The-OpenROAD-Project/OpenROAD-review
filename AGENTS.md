@@ -43,13 +43,16 @@ Commit messages and docs: no AI attribution, and docs describe the present.
 
 ## Changes and releases
 
-Callers use the action as `The-OpenROAD-Project/OpenROAD-review@v1`, so moving
-`v1` changes what runs in every repository that uses it.
+The `version` field in [package.json](package.json) sets the release version `X.Y.Z`.
+Callers that use `The-OpenROAD-Project/OpenROAD-review@vX` follow the major tag for `X`.
+Moving that tag changes what runs in every repository that uses it.
 
-- `main` takes changes only through pull requests with a green `check`; direct
-  and force pushes are refused.
-- `v*` tags can be created, moved or deleted only by repository admins.
-- To release: merge a PR that bumps `version` in `package.json`, tag that
-  commit `vX.Y.Z` (annotated), move `v1` to it, push both tags and create a
-  GitHub release with notes. Ship breaking changes to inputs or behavior as
-  `v2`, never under `v1`.
+- Changes to `main` require a pull request with a green `check`.
+  Direct pushes and force pushes are blocked.
+- Only repository admins can create, move or delete `v*` tags.
+- For breaking changes to inputs or behavior, bump the major version and create a new major tag.
+  Leave the previous major tag in place.
+
+To release, merge a PR that bumps `version` in `package.json`.
+Create the annotated tag `vX.Y.Z` on the merged commit and point the matching major tag `vX` at it.
+Push both tags and create a GitHub release with notes.
