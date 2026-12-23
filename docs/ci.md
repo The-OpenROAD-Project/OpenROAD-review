@@ -273,3 +273,7 @@ organization).
 - **Non-blocking results:** `--post` always submits `event: "COMMENT"`, never
   `APPROVE` or `REQUEST_CHANGES`, and the `"OpenROAD Review"` check run always
   concludes `neutral`.
+- **Advisory merge assessment:** the `auto-merge` / `human-review` call at the
+  top of the review is text only. Nothing merges or approves on it, and its
+  prose is defused like the rest of the review. A pull request can try to steer
+  the reviewer towards `auto-merge`, so treat the call as one input, not a gate.

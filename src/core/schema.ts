@@ -95,7 +95,49 @@ export const StageUsage = Type.Object({
 });
 export type StageUsage = Static<typeof StageUsage>;
 
+/** A place in the change a human reviewer should look at, and why. */
+export const ReviewFocus = Type.Object({
+	file: Type.String({ description: "Repo-relative path at head." }),
+	line: Type.Optional(Type.Integer({ minimum: 1, description: "1-based first line at head, when the concern is local." })),
+	end_line: Type.Optional(Type.Integer({ minimum: 1 })),
+	why: Type.String({
+		description: "One sentence: what the reviewer should check here that the automated review could not settle.",
+	}),
+});
+export type ReviewFocus = Static<typeof ReviewFocus>;
+
+/**
+ * The reviewer's advisory call on whether the change could merge without a
+ * human reviewer. Recorded so its judgement can be compared, over time, with
+ * what maintainers decided. It never becomes an approval.
+ */
+export const MergeAssessment = Type.Object({
+	verdict: Type.Union([Type.Literal("auto-merge"), Type.Literal("human-review")], {
+		description: "auto-merge: safe to merge on CI passing alone. human-review: a maintainer should review it.",
+	}),
+	risk: Type.Union([Type.Literal("low"), Type.Literal("medium"), Type.Literal("high")], {
+		description: "Risk the change breaks or silently changes behavior that tests would not catch.",
+	}),
+	rationale: Type.String({
+		description: "Two to four sentences: what kind of change this is, what it can affect, and why that verdict.",
+	}),
+	focus: Type.Optional(
+		Type.Array(ReviewFocus, {
+			description:
+				"For human-review: the places a maintainer should spend attention on, most important first. Omit for auto-merge.",
+		}),
+	),
+	lower_priority: Type.Optional(
+		Type.String({
+			description:
+				"For human-review: one or two sentences naming the parts of the change that need only a skim (tests, goldens, mechanical edits) and why.",
+		}),
+	),
+});
+export type MergeAssessment = Static<typeof MergeAssessment>;
+
 export const SoloOutput = Type.Object({
+	merge_assessment: MergeAssessment,
 	findings: Type.Array(Type.Omit(Finding, ["id"])),
 	hygiene: Type.Optional(Type.Array(HygieneItem)),
 });
@@ -119,6 +161,8 @@ export const RunResult = Type.Object({
 	started_at: Type.String(),
 	finished_at: Type.String(),
 	target: Target,
+	/** Absent when the review stage did not submit a result. */
+	merge_assessment: Type.Optional(MergeAssessment),
 	findings: Type.Array(Finding),
 	hygiene: Type.Array(HygieneItem),
 	usage: Type.Array(StageUsage),
@@ -130,3 +174,58 @@ export const RunResult = Type.Object({
 	}),
 });
 export type RunResult = Static<typeof RunResult>;
+
+/** GitHub's `#L10-L20` anchor and the matching `:10-20` suffix for a focus item. */
+function focusLines(f: ReviewFocus): { suffix: string; anchor: string } {
+	if (!f.line) return { suffix: "", anchor: "" };
+	const end = f.end_line && f.end_line > f.line ? f.end_line : undefined;
+	return { suffix: `:${f.line}${end ? `-${end}` : ""}`, anchor: `#L${f.line}${end ? `-L${end}` : ""}` };
+}
+
+/**
+ * A repo path as URL path segments. Parentheses are encoded so it cannot end a
+ * markdown link, and empty or dot segments are dropped so it cannot leave the
+ * blob URL it is appended to.
+ */
+function urlPath(file: string): string {
+	return file
+		.split("/")
+		.filter((s) => s !== "" && s !== "." && s !== "..")
+		.map((s) => encodeURIComponent(s).replace(/[()]/g, (c) => (c === "(" ? "%28" : "%29")))
+		.join("/");
+}
+
+/**
+ * The merge assessment as markdown, plus a hidden marker that a later script
+ * can parse to compare the call with what maintainers did. With `blobUrl`
+ * (e.g. https://github.com/o/r/blob/<sha>), focus locations become links.
+ * `code` renders a location as an inline code span; the caller that posts the
+ * result passes one that is safe for any text.
+ */
+export function formatMergeAssessment(
+	a: MergeAssessment | undefined,
+	opts: { blobUrl?: string; code?: (s: string) => string } = {},
+): string {
+	if (!a) {
+		return [
+			"**Merge assessment: human-review** (no assessment: the review did not complete)",
+			"",
+			"<!-- openroad-review:merge-assessment verdict=none risk=none -->",
+		].join("\n");
+	}
+	const code = opts.code ?? ((s: string) => `\`${s}\``);
+	const out = [`**Merge assessment: ${a.verdict}** (risk: ${a.risk})`, "", a.rationale.trim(), ""];
+	if (a.focus?.length) {
+		out.push("**Where to focus:**", "");
+		a.focus.forEach((f, i) => {
+			const { suffix, anchor } = focusLines(f);
+			const label = code(`${f.file}${suffix}`);
+			const where = opts.blobUrl ? `[${label}](${opts.blobUrl}/${urlPath(f.file)}${anchor})` : label;
+			out.push(`${i + 1}. ${where}: ${f.why.trim()}`);
+		});
+		out.push("");
+	}
+	if (a.lower_priority?.trim()) out.push(`**Lower priority:** ${a.lower_priority.trim()}`, "");
+	out.push(`<!-- openroad-review:merge-assessment verdict=${a.verdict} risk=${a.risk} -->`);
+	return out.join("\n");
+}

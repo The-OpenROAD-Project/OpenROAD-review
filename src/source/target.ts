@@ -70,11 +70,12 @@ export interface GhPr {
 	baseRefName: string;
 	headRefOid: string;
 	state: string;
+	mergeCommit?: { oid: string } | null;
 }
 
 async function ghPrView(repo: string, pr: number): Promise<GhPr> {
 	const proc = Bun.spawn(
-		["gh", "pr", "view", String(pr), "--repo", repo, "--json", "number,title,body,url,baseRefName,headRefOid,state"],
+		["gh", "pr", "view", String(pr), "--repo", repo, "--json", "number,title,body,url,baseRefName,headRefOid,state,mergeCommit"],
 		{ stdout: "pipe", stderr: "pipe", stdin: "ignore" },
 	);
 	const [out, err, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
@@ -148,8 +149,12 @@ export async function resolveTarget(
 		}
 		if (!expectedHead && head !== info.headRefOid)
 			console.warn(`note: fetched head ${head.slice(0, 12)} differs from GitHub's ${info.headRefOid.slice(0, 12)}; reviewing the fetched one.`);
-		// The diff GitHub shows: from the merge-base with the base branch.
-		const base = (await git(repoPath, ["merge-base", baseRef, head])).trim();
+		// The diff GitHub shows: from the merge-base with the base branch. Once
+		// merged, the base branch contains head, so measure from the branch as it
+		// was just before the merge (the merge commit's first parent).
+		const merged = info.state === "MERGED" && info.mergeCommit ? info.mergeCommit.oid : undefined;
+		const baseTip = merged ? `${merged}^1` : baseRef;
+		const base = (await git(repoPath, ["merge-base", baseTip, head])).trim();
 		const stats = await diffStats(repoPath, base, head);
 		return {
 			kind: "pr",

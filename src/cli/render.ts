@@ -1,5 +1,5 @@
 /** RunResult → review.md and concise terminal summary. */
-import type { Finding, HygieneItem, Location, RunResult } from "../core/schema.ts";
+import { type Finding, formatMergeAssessment, type HygieneItem, type Location, type RunResult } from "../core/schema.ts";
 
 function where(loc: Location): string {
 	const range = loc.end_line && loc.end_line !== loc.line ? `${loc.line}-${loc.end_line}` : `${loc.line}`;
@@ -87,6 +87,14 @@ export function renderMarkdown(r: RunResult): string {
 		);
 	}
 
+	out.push(
+		"## Merge assessment",
+		"",
+		formatMergeAssessment(r.merge_assessment, {
+			blobUrl: t.kind === "pr" && t.repo.includes("/") ? `https://github.com/${t.repo}/blob/${t.head}` : undefined,
+		}),
+		"",
+	);
 	out.push("## Findings", "");
 	if (bugs.length === 0 && questions.length === 0) out.push("No correctness findings.", "");
 	for (const f of bugs) out.push(renderFinding(f));
@@ -109,8 +117,10 @@ export function renderMarkdown(r: RunResult): string {
 
 /** A short terminal summary; the full draft is in review.md. */
 export function renderSummary(r: RunResult, reviewPath: string): string {
+	const a = r.merge_assessment;
 	const lines = [
 		"",
+		`Merge assessment: ${a ? `${a.verdict} (risk ${a.risk})` : "none (review incomplete)"}.`,
 		`${r.findings.filter((f) => f.kind === "bug").length} bug(s), ${r.findings.filter((f) => f.kind === "question").length} question(s), ${r.hygiene.filter((h) => h.status === "flag").length} hygiene flag(s). $${r.totals.cost_usd.toFixed(2)}, ${r.totals.seconds}s.`,
 	];
 	for (const f of r.findings) lines.push(`  ${f.id} ${f.kind} [${f.severity}] ${where(f.locations[0]!)}: ${f.title}`);

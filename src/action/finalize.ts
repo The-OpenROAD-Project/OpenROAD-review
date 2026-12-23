@@ -184,6 +184,8 @@ export function formatCheckRunSummary(
 	const lines: string[] = [
 		`- **Findings:** ${bugs} ${bugs === 1 ? "bug" : "bugs"}, ${questions} ${questions === 1 ? "question" : "questions"}${hygieneFlags > 0 ? `, ${hygieneFlags} hygiene ${hygieneFlags === 1 ? "flag" : "flags"}` : ""}`,
 	];
+	const a = result.merge_assessment;
+	if (a) lines.push(`- **Merge assessment:** ${a.verdict} (risk: ${a.risk})`);
 	if (model) lines.push(`- **Model:** \`${model}\``);
 	lines.push(`- **Cost:** $${result.totals.cost_usd.toFixed(2)} (${Math.round(result.totals.seconds)}s)`);
 	if (posted?.url) {

@@ -2,9 +2,18 @@
  * Posts a review to a GitHub pull request when `--post` is explicitly passed.
  * Always submits `event: "COMMENT"` (never `APPROVE` or `REQUEST_CHANGES`).
  * Findings whose primary location lands on a diff line become inline review
- * comments; off-diff findings and flagged hygiene items go in the review body.
+ * comments; the merge assessment, off-diff findings and flagged hygiene items
+ * go in the review body. The assessment is advisory text, never an approval.
  */
-import type { Finding, HygieneItem, Location, RunResult, Severity } from "../core/schema.ts";
+import {
+	type Finding,
+	formatMergeAssessment,
+	type HygieneItem,
+	type Location,
+	type MergeAssessment,
+	type RunResult,
+	type Severity,
+} from "../core/schema.ts";
 
 /** Hidden HTML marker embedded in review and inline comment bodies so CI can identify prior bot reviews. */
 export const REVIEW_MARKER = "<!-- openroad-review -->";
@@ -204,6 +213,18 @@ function neutralizeFinding(f: Finding): Finding {
 	};
 }
 
+/** The assessment's prose is model-written too; its file paths go through `code` and URL encoding. */
+function neutralizeAssessment(a: MergeAssessment | undefined): MergeAssessment | undefined {
+	if (!a) return undefined;
+	const oneLine = (s: string) => neutralizeProse(s.replace(/\s*[\r\n]+\s*/g, " "));
+	return {
+		...a,
+		rationale: neutralizeProse(a.rationale),
+		focus: a.focus?.map((f) => ({ ...f, why: oneLine(f.why) })),
+		lower_priority: a.lower_priority === undefined ? undefined : oneLine(a.lower_priority),
+	};
+}
+
 function escapeTableCell(s: string): string {
 	// Only escape unescaped pipes (preceded by an even number of backslashes) so
 	// already-escaped `\|` from `neutralizeProse` does not turn into `\\|`.
@@ -288,7 +309,15 @@ export function buildReviewPayload(
 	const flagged = result.hygiene.filter((h) => h.status === "flag");
 	const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
-	const summaryParts: string[] = ["## OpenROAD Review", ""];
+	const summaryParts: string[] = [
+		"## OpenROAD Review",
+		"",
+		formatMergeAssessment(neutralizeAssessment(result.merge_assessment), {
+			blobUrl: `https://github.com/${result.target.repo}/blob/${result.target.head}`,
+			code,
+		}),
+		"",
+	];
 	if (findings.length === 0) {
 		summaryParts.push("> [!TIP]", "> **✅ No correctness findings.**");
 	} else {
