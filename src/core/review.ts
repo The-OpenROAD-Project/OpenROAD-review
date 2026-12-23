@@ -84,9 +84,26 @@ export function fill(template: string, values: Record<string, string>): string {
 	return template.replace(/\{\{(\w+)\}\}/g, (m, key: string) => values[key] ?? m);
 }
 
+/** A change with an open bug or question is not one to merge unreviewed. */
+export function assessmentProblem(s: SoloOutput): string | undefined {
+	const a = s.merge_assessment;
+	if (a.verdict === "auto-merge" && s.findings.length > 0) {
+		return "merge_assessment.verdict is auto-merge but you reported findings; a change with an open bug or question needs human-review";
+	}
+	if (a.verdict === "human-review" && !a.focus?.length) {
+		return "merge_assessment.verdict is human-review but focus is empty; name the places a maintainer should look at, most important first";
+	}
+	return undefined;
+}
+
 const SEVERITY_ORDER: Record<Severity, number> = { critical: 0, high: 1, medium: 2, low: 3 };
 
 export async function review(input: ReviewInput): Promise<ReviewOutput> {
+	if (input.target.files.length === 0 || input.target.base === input.target.head) {
+		throw new Error(
+			`Nothing to review: ${input.target.base.slice(0, 12)}..${input.target.head.slice(0, 12)} changes no files.`,
+		);
+	}
 	const engineName: EngineName = input.engine ?? "pi";
 	const allowExec = Boolean(input.allowExec);
 	if (allowExec) {
@@ -205,16 +222,19 @@ async function reviewWith(
 			output: SoloOutput,
 			outputDescription:
 				profile && profile.hygieneChecks.length > 0
-					? "Submit your verified findings and one item per hygiene check."
-					: "Submit your verified findings.",
-			check:
-				profile && profile.hygieneChecks.length > 0
-					? (s) => {
-							const seen = (s.hygiene ?? []).map((i) => i.check);
-							const missing = profile.hygieneChecks.filter((c) => !seen.includes(c));
-							return missing.length ? `missing hygiene checks: ${missing.join(", ")}` : undefined;
-						}
-					: undefined,
+					? "Submit your merge assessment, verified findings, and one item per hygiene check."
+					: "Submit your merge assessment and verified findings.",
+			check: (s) => {
+				const problems: string[] = [];
+				const problem = assessmentProblem(s);
+				if (problem) problems.push(problem);
+				if (profile && profile.hygieneChecks.length > 0) {
+					const seen = (s.hygiene ?? []).map((i) => i.check);
+					const missing = profile.hygieneChecks.filter((c) => !seen.includes(c));
+					if (missing.length) problems.push(`missing hygiene checks: ${missing.join(", ")}`);
+				}
+				return problems.length ? problems.join("; ") : undefined;
+			},
 			model: modelFor(models, "review"),
 		},
 		input.onEvent,
@@ -254,6 +274,7 @@ async function reviewWith(
 			additions: target.additions,
 			deletions: target.deletions,
 		},
+		merge_assessment: run.output?.merge_assessment,
 		findings: rawFindings.map((f, i) => ({ id: `F${i + 1}`, ...f })),
 		hygiene: run.output?.hygiene ?? [],
 		usage,

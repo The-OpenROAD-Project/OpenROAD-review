@@ -591,6 +591,13 @@ describe("check-run formatting", () => {
 		expect(summary).toContain("google/gemini-4-neon");
 		expect(summary).toContain("$2.50");
 		expect(summary).toContain("https://github.com/org/repo/pull/42#pullrequestreview-100");
+		expect(summary).not.toContain("Merge assessment");
+
+		const assessed = formatCheckRunSummary("success", {
+			...makeRunResult([], 1),
+			merge_assessment: { verdict: "auto-merge", risk: "low", rationale: "Tests only." },
+		});
+		expect(assessed).toContain("- **Merge assessment:** auto-merge (risk: low)");
 	});
 });
 

@@ -47,7 +47,17 @@ bundled benchmark (`bench/openroad/`) measures recall on a larger set.
 3. **One reviewer.** A single agent session reads the diff and the codebase,
    checks the goal, the implementation and the execution flow, and submits
    only findings it has verified against the code.
-4. **A draft by default.** It writes `review.md` and `findings.json`. With
+4. **A merge assessment.** Each review opens with an advisory call:
+   `auto-merge` (safe to merge once CI passes, e.g. a tests-only change) or
+   `human-review`, with a risk level and a short rationale. A `human-review`
+   call lists where a maintainer should focus, most important first, and what
+   needs only a skim. Any bug or question forces `human-review`; a repository
+   can state its own merge policy in its review docs. The call is recorded in
+   `findings.json` and as a hidden
+   `<!-- openroad-review:merge-assessment verdict=... risk=... -->` marker in
+   the posted review, so it can be compared later with what maintainers did.
+   It is never submitted as an approval.
+5. **A draft by default.** It writes `review.md` and `findings.json`. With
    `--post` it submits a GitHub `COMMENT` review: severity-coloured inline
    comments, proposed fixes in plain fenced code blocks for maintainers to
    review and apply themselves (never one-click suggestion blocks), and a

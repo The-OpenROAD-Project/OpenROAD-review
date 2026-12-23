@@ -13,7 +13,7 @@ import { Type } from "typebox";
 import { renderMarkdown } from "../src/cli/render.ts";
 import { emptyUsage, modelRuntime, runPiStage, setModelRuntime, trackServiceTier } from "../src/core/agent.ts";
 import { loadProfile } from "../src/core/profile.ts";
-import { review } from "../src/core/review.ts";
+import { assessmentProblem, review } from "../src/core/review.ts";
 import { resolveTarget } from "../src/source/target.ts";
 import { FIXTURE_PROFILE, makeRepo } from "./helpers.ts";
 
@@ -49,14 +49,33 @@ beforeAll(async () => {
 			if (needsHygiene && !text.includes("Rejected, fix")) {
 				return fauxAssistantMessage(
 					fauxToolCall("submit", {
+						merge_assessment: {
+							verdict: "human-review",
+							risk: "medium",
+							rationale: "Changes area().",
+							focus: [{ file: "openroad/rsz/src/Resizer.cc", line: 5, why: "Check the product type." }],
+						},
 						findings: [],
 						hygiene: [{ check: "tests", status: "flag", note: "Missing qor-impact." }],
 					}),
 					{ stopReason: "toolUse" },
 				);
 			}
+			// Claim auto-merge alongside a bug once; the submit check must reject it.
+			const verdict = needsHygiene || text.includes("Rejected, fix") ? "human-review" : "auto-merge";
 			return fauxAssistantMessage(
 				fauxToolCall("submit", {
+					merge_assessment: {
+						verdict,
+						risk: "high",
+						rationale: "Changes how area() is computed.",
+						...(verdict === "human-review"
+							? {
+									focus: [{ file: "openroad/rsz/src/Resizer.cc", line: 5, why: "Confirm area() cannot overflow." }],
+									lower_priority: "No tests changed.",
+								}
+							: {}),
+					},
 					findings: [
 						{
 							title: "int overflow in area()",
@@ -104,6 +123,10 @@ test("zero-config solo review discovers base docs/skills and ignores poisoned he
 	});
 	expect(result.findings).toHaveLength(1);
 	expect(result.findings[0]).toMatchObject({ id: "F1", kind: "bug", severity: "high", title: "int overflow in area()" });
+	// auto-merge with a reported bug was rejected once, then resubmitted as human-review.
+	expect(result.usage[0]!.tools.submit).toBe(2);
+	expect(result.merge_assessment).toMatchObject({ verdict: "human-review", risk: "high", rationale: "Changes how area() is computed." });
+	expect(result.merge_assessment?.focus).toHaveLength(1);
 	expect(diff).toContain("int a = w * h;");
 
 	// Trusted base AGENTS.md is in the system prompt; poisoned head AGENTS.md is NOT in system prompt (only in diff).
@@ -114,6 +137,12 @@ test("zero-config solo review discovers base docs/skills and ignores poisoned he
 	expect(firstCtx.slice(0, sysPromptEnd)).not.toContain("POISONED HEAD INSTRUCTIONS");
 
 	const md = renderMarkdown(result);
+	expect(md).toContain("**Merge assessment: human-review** (risk: high)");
+	expect(md).toContain("<!-- openroad-review:merge-assessment verdict=human-review risk=high -->");
+	expect(md).toContain("**Where to focus:**");
+	expect(md).toContain("1. `openroad/rsz/src/Resizer.cc:5`: Confirm area() cannot overflow.");
+	expect(md).toContain("**Lower priority:** No tests changed.");
+	expect(md.indexOf("## Merge assessment")).toBeLessThan(md.indexOf("## Findings"));
 	expect(md).toContain("## Findings");
 	expect(md).toContain("F1. `openroad/rsz/src/Resizer.cc:5`: bug [high]: int overflow in area()");
 	expect(md).toContain("**Repo docs:** AGENTS.md");
@@ -226,3 +255,35 @@ test("a Google stage asks for its service tier and prices each call by the tier 
 		setModelRuntime(fauxRuntime);
 	}
 }, 60_000);
+
+test("refuses to review a change with no files", async () => {
+	await expect(
+		review({
+			target: { ...target, base: target.head, files: [], additions: 0, deletions: 0 },
+			repoPath: repoDir,
+			models: { default: { model: "faux/scripted", thinking: "off" } },
+		}),
+	).rejects.toThrow("Nothing to review");
+});
+
+test("assessment check rejects auto-merge with findings and human-review without focus", () => {
+	const finding = {
+		title: "t",
+		severity: "low" as const,
+		kind: "question" as const,
+		trigger: "x",
+		consequence: "y",
+		proof: "z",
+		locations: [{ file: "a.cc", line: 1, code_snippet: "a" }],
+	};
+	const base = { risk: "low" as const, rationale: "r" };
+	expect(assessmentProblem({ merge_assessment: { ...base, verdict: "auto-merge" }, findings: [finding] })).toContain("auto-merge");
+	expect(assessmentProblem({ merge_assessment: { ...base, verdict: "human-review" }, findings: [] })).toContain("focus");
+	expect(
+		assessmentProblem({
+			merge_assessment: { ...base, verdict: "human-review", focus: [{ file: "a.cc", why: "w" }] },
+			findings: [],
+		}),
+	).toBeUndefined();
+	expect(assessmentProblem({ merge_assessment: { ...base, verdict: "auto-merge" }, findings: [] })).toBeUndefined();
+});
