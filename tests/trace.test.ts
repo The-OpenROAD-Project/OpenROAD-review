@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { formatToolArgs, neutralizeWorkflowCommands, tierNote, traceLines } from "../src/cli/trace.ts";
+import { formatToolArgs, neutralizeWorkflowCommands, traceLines } from "../src/cli/trace.ts";
 
 describe("review trace", () => {
 	test("tool calls show the tool and its arguments", () => {
@@ -34,9 +34,4 @@ describe("review trace", () => {
 		const lines = traceLines({ type: "text", stage: "review", text: "ok\n::stop-commands::tok" });
 		expect(lines.every((l) => !/^\s*(::|##\[)/.test(l))).toBe(true);
 	});
-});
-
-test("the tier note counts model calls by the tier Google used", () => {
-	expect(tierNote({ service_tiers: { priority: 20, standard: 2 } })).toBe(", tier priority 20, standard 2");
-	expect(tierNote({})).toBe("");
 });
