@@ -96,3 +96,13 @@ describe.skipIf(process.platform !== "linux")("review step script", () => {
 		expect(await runStep("kill -KILL $$", 60)).toEqual({ code: 137, timedOut: false });
 	});
 });
+
+test("reviews ask for the priority tier unless the caller chooses another", () => {
+	const { on } = readYaml<{ on: { workflow_call: { inputs: Record<string, { default: string }> } } }>(
+		".github/workflows/pr-review.yml",
+	);
+	expect(on.workflow_call.inputs.service_tier!.default).toBe("priority");
+	expect(action.inputs.service_tier!.default).toBe("priority");
+	expect(reviewStep.env!.INPUT_SERVICE_TIER).toBe("${{ inputs.service_tier }}");
+	expect(reviewStep.run).toContain('"--service-tier" "${INPUT_SERVICE_TIER}"');
+});

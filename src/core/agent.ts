@@ -25,13 +25,14 @@ import { isCiEnvironment, submitTool } from "./tools.ts";
 export type ThinkingLevel = "off" | "low" | "medium" | "high";
 
 /** Gemini service tier. Google serves `priority` before `standard` and bills it at a premium. */
-export type ServiceTier = "standard" | "priority";
+export const SERVICE_TIERS = ["standard", "priority"] as const;
+export type ServiceTier = (typeof SERVICE_TIERS)[number];
 
 export interface ModelChoice {
 	/** "provider/model-id", e.g. "google/gemini-4-neon" */
 	model: string;
 	thinking: ThinkingLevel;
-	/** Tier to request from google/* models. Omitted: the API default, which is standard. */
+	/** Tier to request from google/* models; other providers ignore it. Omitted: the API default, which is standard. */
 	serviceTier?: ServiceTier;
 }
 
@@ -316,7 +317,10 @@ export async function runPiStage<S extends TSchema>(spec: StageSpec<S>, onEvent?
 					retry: { enabled: true, maxRetries: 8, baseDelayMs: 5000 },
 				}),
 			});
-			const tier = spec.model.serviceTier ? trackServiceTier(session.agent, spec.model.serviceTier, usage, model.cost) : undefined;
+			const tier =
+				spec.model.serviceTier && model.provider === "google"
+					? trackServiceTier(session.agent, spec.model.serviceTier, usage, model.cost)
+					: undefined;
 			try {
 				session.subscribe((event) => {
 					if (event.type === "tool_execution_start") {

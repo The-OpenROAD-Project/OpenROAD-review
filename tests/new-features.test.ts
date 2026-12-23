@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
+import { loadConfig } from "../src/cli/config.ts";
 import { assertAllowedModelEndpoint, isModelNetworkAllowed } from "../src/core/agent.ts";
 import { isAllowedGitCommand } from "../src/core/agy-git.ts";
 import type { RunResult } from "../src/core/schema.ts";
@@ -569,4 +570,10 @@ describe("agy head worktree", () => {
 			rmSync(repo, { recursive: true, force: true });
 		}
 	});
+});
+
+test("--service-tier sets the tier for the review and rejects unknown values", () => {
+	expect(loadConfig({ serviceTier: "priority" }).models.default.serviceTier).toBe("priority");
+	expect(loadConfig({}).models.default.serviceTier).toBeUndefined();
+	expect(() => loadConfig({ serviceTier: "fast" })).toThrow("--service-tier must be standard or priority, got fast");
 });

@@ -63,6 +63,7 @@ The action's `gate` step decides whether a run should proceed:
 | `private_key` | empty | Optional GitHub App private key PEM paired with `app_id`. |
 | `model` | `google/gemini-4-neon` | `provider/model-id`. |
 | `thinking` | `high` | `off`, `low`, `medium`, `high`. |
+| `service_tier` | `priority` | `standard` or `priority`, for `google/*` models only. Google serves priority requests before standard ones, at 1.8 times the standard price per token for Gemini 4 Neon. Priority requests can still fail when the model is overloaded. The job log and summary show the tier that Google used for each model call. |
 | `profile` | empty | Optional profile overlay; empty means in-repo docs and skills only. |
 | `post` | `"true"` | `"false"` runs a dry run that only writes `review.md` and `findings.json`. |
 | `timeout_minutes` | `"25"` | Minutes from the start of the action until it stops the review and posts a timeout notice. The PR checkout counts, but only the job's `timeout-minutes` can stop a checkout that hangs. Set that job limit at least 5 higher, plus the time of any earlier steps. With `app_id`, keep the job limit at 55 or below, because the App token expires after one hour. |
@@ -215,8 +216,8 @@ Repositories with synced forks can pass
 comments.
 
 Inputs: `pr_number` (optional string override), `auto_review` (default `true`),
-`app_id`, `model`, `thinking`, `profile`, `post`, `runs_on` (default
-`ubuntu-latest`). Each review may take 30 minutes. The workflow runs the action
+`app_id`, `model`, `thinking`, `service_tier`, `profile`, `post`, `runs_on`
+(default `ubuntu-latest`). Each review may take 30 minutes. The workflow runs the action
 from its own commit, so the ref you call it at is the version you get. Secrets:
 `GEMINI_API_KEY`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`,
 `OPENROAD_REVIEW_APP_PRIVATE_KEY` (or `secrets: inherit` within the same

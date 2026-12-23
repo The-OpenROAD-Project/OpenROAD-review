@@ -7,7 +7,7 @@
  * reaches the job log.
  */
 import type { StageEvent } from "../core/agent.ts";
-import type { RunResult } from "../core/schema.ts";
+import type { RunResult, StageUsage } from "../core/schema.ts";
 
 const MAX_ARGS = 300;
 const MAX_TEXT = 4000;
@@ -55,11 +55,17 @@ export function traceLines(e: StageEvent): string[] {
 	return lines.map(neutralizeWorkflowCommands);
 }
 
+/** `, tier priority 20, standard 2`: model calls by the tier Google used. Empty when the run asked for no tier. */
+export function tierNote(u: Pick<StageUsage, "service_tiers">): string {
+	const counts = Object.entries(u.service_tiers ?? {}).map(([tier, n]) => `${tier} ${n}`);
+	return counts.length ? `, tier ${counts.join(", ")}` : "";
+}
+
 /** Markdown for `$GITHUB_STEP_SUMMARY`: one row per stage. */
 export function stepSummary(result: RunResult): string {
 	const rows = result.usage.map(
 		(u) =>
-			`| ${u.stage} | ${u.error ? "failed" : "ok"} | ${u.seconds}s | ${u.tool_calls} | ${u.input_tokens} / ${u.output_tokens} | $${u.cost_usd.toFixed(2)} |`,
+			`| ${u.stage} | ${u.error ? "failed" : "ok"} | ${u.seconds}s | ${u.tool_calls} | ${u.input_tokens} / ${u.output_tokens} | $${u.cost_usd.toFixed(2)}${tierNote(u)} |`,
 	);
 	return [
 		"### OpenROAD Review",

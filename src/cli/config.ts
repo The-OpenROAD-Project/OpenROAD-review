@@ -4,8 +4,7 @@
  */
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import type { ModelChoice } from "../core/agent.ts";
-import { OPENROAD_REVIEW_HOME } from "../core/agent.ts";
+import { type ModelChoice, OPENROAD_REVIEW_HOME, SERVICE_TIERS } from "../core/agent.ts";
 import type { ModelConfig } from "../core/review.ts";
 import type { EngineName } from "../core/schema.ts";
 
@@ -31,7 +30,11 @@ interface FileConfig {
 }
 
 function choice(base: ModelChoice, over?: Partial<ModelChoice>): ModelChoice {
-	return { model: over?.model ?? base.model, thinking: over?.thinking ?? base.thinking };
+	return {
+		model: over?.model ?? base.model,
+		thinking: over?.thinking ?? base.thinking,
+		serviceTier: over?.serviceTier ?? base.serviceTier,
+	};
 }
 
 export function loadConfig(flags: {
@@ -40,6 +43,7 @@ export function loadConfig(flags: {
 	engine?: string;
 	model?: string;
 	thinking?: string;
+	serviceTier?: string;
 }): Config {
 	const file: FileConfig = existsSync(CONFIG_PATH) ? JSON.parse(readFileSync(CONFIG_PATH, "utf8")) : {};
 	const envModel = process.env.OPENROAD_REVIEW_MODEL;
@@ -51,6 +55,11 @@ export function loadConfig(flags: {
 			throw new Error(`--thinking must be off, low, medium, or high, got ${flags.thinking}`);
 		}
 		def = { ...def, thinking: flags.thinking as ModelChoice["thinking"] };
+	}
+	if (flags.serviceTier) {
+		const serviceTier = SERVICE_TIERS.find((t) => t === flags.serviceTier);
+		if (!serviceTier) throw new Error(`--service-tier must be ${SERVICE_TIERS.join(" or ")}, got ${flags.serviceTier}`);
+		def = { ...def, serviceTier };
 	}
 	const stages: ModelConfig["stages"] = {};
 	if (!overrideModel && !flags.thinking) {
