@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai";
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { renderMarkdown } from "../src/cli/render.ts";
-import { setModelRuntime } from "../src/core/agent.ts";
+import { emptyUsage, setModelRuntime, trackServiceTier } from "../src/core/agent.ts";
 import { loadProfile } from "../src/core/profile.ts";
 import { review } from "../src/core/review.ts";
 import { resolveTarget } from "../src/source/target.ts";
@@ -139,3 +139,34 @@ test("optional profile overlay adds profile briefs, hygiene validation retry, an
 	expect(firstCtx).toContain("Hunt integer overflow");
 	expect(firstCtx).toContain("sizing.ok (not inlined");
 }, 60_000);
+
+test("a service tier is sent on every call, and only calls served as priority cost the premium", async () => {
+	type Hooks = Parameters<typeof trackServiceTier>[0];
+	const listeners: Parameters<Hooks["subscribe"]>[0][] = [];
+	const agent: Hooks = {
+		onPayload: async (payload) => ({ ...(payload as object), fromEarlierHook: true }),
+		subscribe: (listener) => {
+			listeners.push(listener);
+			return () => {};
+		},
+	};
+	const usage = emptyUsage("review", "google/gemini-4-neon");
+	const tier = trackServiceTier(agent, "priority", usage, { input: 3, output: 15, cacheRead: 0.15 });
+	const model = {} as Parameters<NonNullable<Hooks["onPayload"]>>[1];
+
+	const call = async (served: string | undefined, stopReason = "toolUse") => {
+		const sent = await agent.onPayload!({ model: "m", config: { temperature: 1 } }, model);
+		if (served) await agent.onProviderStreamEvent!({ usageMetadata: { serviceTier: served } }, model);
+		const message = { role: "assistant", stopReason, usage: { input: 1_000_000, output: 100_000, cacheRead: 1_000_000 } };
+		for (const l of listeners) await l({ type: "message_end", message } as never, undefined as never);
+		return sent;
+	};
+
+	expect(await call("priority")).toEqual({ model: "m", config: { temperature: 1, serviceTier: "priority" }, fromEarlierHook: true });
+	await call("standard");
+	await call(undefined);
+	await call("priority", "error");
+
+	expect(usage.service_tiers).toEqual({ priority: 1, standard: 1, unreported: 1 });
+	expect(tier.premiumUsd()).toBeCloseTo((3 + 1.5 + 0.15) * 0.8, 6);
+});
