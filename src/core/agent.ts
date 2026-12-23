@@ -225,10 +225,12 @@ export function trackServiceTier(
 		await onProviderStreamEvent?.(data, model);
 	};
 	agent.subscribe((event) => {
-		if (event.type !== "message_end" || event.message.role !== "assistant" || event.message.stopReason === "error") return;
+		if (event.type !== "message_end" || event.message.role !== "assistant") return;
+		const u = event.message.usage;
+		// A refused call (503) used no tokens. A call that failed later did, and Google bills it.
+		if (u.input + u.output + u.cacheRead === 0) return;
 		served[current] = (served[current] ?? 0) + 1;
 		if (current !== "priority") return;
-		const u = event.message.usage;
 		premium +=
 			listCost(prices, { input_tokens: u.input, output_tokens: u.output, cache_read_tokens: u.cacheRead }) *
 			(PRIORITY_PRICE_FACTOR - 1);

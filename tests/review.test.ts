@@ -9,8 +9,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai";
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
+import { Type } from "typebox";
 import { renderMarkdown } from "../src/cli/render.ts";
-import { emptyUsage, setModelRuntime, trackServiceTier } from "../src/core/agent.ts";
+import { emptyUsage, modelRuntime, runPiStage, setModelRuntime, trackServiceTier } from "../src/core/agent.ts";
 import { loadProfile } from "../src/core/profile.ts";
 import { review } from "../src/core/review.ts";
 import { resolveTarget } from "../src/source/target.ts";
@@ -140,7 +141,7 @@ test("optional profile overlay adds profile briefs, hygiene validation retry, an
 	expect(firstCtx).toContain("sizing.ok (not inlined");
 }, 60_000);
 
-test("a service tier is sent on every call, and only calls served as priority cost the premium", async () => {
+test("only calls that Google served as priority cost the premium, also when they fail after using tokens", async () => {
 	type Hooks = Parameters<typeof trackServiceTier>[0];
 	const listeners: Parameters<Hooks["subscribe"]>[0][] = [];
 	const agent: Hooks = {
@@ -154,10 +155,10 @@ test("a service tier is sent on every call, and only calls served as priority co
 	const tier = trackServiceTier(agent, "priority", usage, { input: 3, output: 15, cacheRead: 0.15 });
 	const model = {} as Parameters<NonNullable<Hooks["onPayload"]>>[1];
 
-	const call = async (served: string | undefined, stopReason = "toolUse") => {
+	const call = async (served: string | undefined, stopReason = "toolUse", usage = { input: 1_000_000, output: 100_000, cacheRead: 1_000_000 }) => {
 		const sent = await agent.onPayload!({ model: "m", config: { temperature: 1 } }, model);
 		if (served) await agent.onProviderStreamEvent!({ usageMetadata: { serviceTier: served } }, model);
-		const message = { role: "assistant", stopReason, usage: { input: 1_000_000, output: 100_000, cacheRead: 1_000_000 } };
+		const message = { role: "assistant", stopReason, usage };
 		for (const l of listeners) await l({ type: "message_end", message } as never, undefined as never);
 		return sent;
 	};
@@ -166,7 +167,62 @@ test("a service tier is sent on every call, and only calls served as priority co
 	await call("standard");
 	await call(undefined);
 	await call("priority", "error");
+	await call(undefined, "error", { input: 0, output: 0, cacheRead: 0 });
 
-	expect(usage.service_tiers).toEqual({ priority: 1, standard: 1, unreported: 1 });
-	expect(tier.premiumUsd()).toBeCloseTo((3 + 1.5 + 0.15) * 0.8, 6);
+	expect(usage.service_tiers).toEqual({ priority: 2, standard: 1, unreported: 1 });
+	expect(tier.premiumUsd()).toBeCloseTo((3 + 1.5 + 0.15) * 0.8 * 2, 6);
 });
+
+test("a Google stage asks for its service tier and prices each call by the tier that served it", async () => {
+	const fauxRuntime = await modelRuntime();
+	const realFetch = globalThis.fetch;
+	const piDir = mkdtempSync(join(tmpdir(), "openroad-review-pi-"));
+	const rt = await ModelRuntime.create({ authPath: join(piDir, "auth.json"), modelsPath: null, refreshOnCreate: false });
+	await rt.setRuntimeApiKey("google", "test");
+	setModelRuntime(rt);
+
+	const asked: unknown[] = [];
+	const answer = (part: object, serviceTier: string) => ({
+		candidates: [{ content: { role: "model", parts: [part] }, finishReason: "STOP" }],
+		usageMetadata: { promptTokenCount: 100_000, candidatesTokenCount: 10_000, totalTokenCount: 110_000, serviceTier },
+	});
+	const answers = [
+		answer({ functionCall: { name: "submit", args: { ok: true } } }, "priority"),
+		answer({ text: "Done." }, "standard"),
+	];
+	globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
+		asked.push(JSON.parse(String(init?.body)).serviceTier);
+		return new Response(`data: ${JSON.stringify(answers[asked.length - 1])}\n\n`, {
+			headers: { "content-type": "text/event-stream" },
+		});
+	}) as typeof fetch;
+
+	const run = (serviceTier?: "priority") =>
+		runPiStage({
+			name: "review",
+			system: "s",
+			task: "t",
+			tools: [],
+			output: Type.Object({ ok: Type.Boolean() }),
+			outputDescription: "Submit.",
+			model: { model: "google/gemini-4-neon", thinking: "high", serviceTier },
+		});
+	try {
+		const { output, usage } = await run("priority");
+		expect(usage.error).toBeUndefined();
+		expect(output).toEqual({ ok: true });
+		expect(asked).toEqual(["priority", "priority"]);
+		expect(usage.service_tiers).toEqual({ priority: 1, standard: 1 });
+		// $0.45 per call at standard: 100k input at $3 and 10k output at $15 per million.
+		expect(usage.cost_usd).toBeCloseTo(0.45 * 1.8 + 0.45, 6);
+
+		asked.length = 0;
+		const plain = await run();
+		expect(asked).toEqual([undefined, undefined]);
+		expect(plain.usage.service_tiers).toBeUndefined();
+		expect(plain.usage.cost_usd).toBeCloseTo(0.9, 6);
+	} finally {
+		globalThis.fetch = realFetch;
+		setModelRuntime(fauxRuntime);
+	}
+}, 60_000);

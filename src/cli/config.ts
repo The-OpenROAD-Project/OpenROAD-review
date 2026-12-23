@@ -64,7 +64,7 @@ export function loadConfig(flags: {
 	const stages: ModelConfig["stages"] = {};
 	if (!overrideModel && !flags.thinking) {
 		for (const [k, v] of Object.entries(file.models?.stages ?? {})) {
-			if (k === "review" || k === "judge") stages[k] = choice(def, v);
+			if (k === "review" || k === "judge") stages[k] = choice(def, flags.serviceTier ? { ...v, serviceTier: def.serviceTier } : v);
 		}
 	}
 	const rawEngine = flags.engine ?? file.engine ?? "pi";

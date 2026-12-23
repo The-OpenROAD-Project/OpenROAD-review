@@ -63,7 +63,7 @@ The action's `gate` step decides whether a run should proceed:
 | `private_key` | empty | Optional GitHub App private key PEM paired with `app_id`. |
 | `model` | `google/gemini-4-neon` | `provider/model-id`. |
 | `thinking` | `high` | `off`, `low`, `medium`, `high`. |
-| `service_tier` | `priority` | `standard` or `priority`, for `google/*` models only. Google serves priority requests before standard ones, at 1.8 times the standard price per token for Gemini 4 Neon. Priority requests can still fail when the model is overloaded. The job log and summary show the tier that Google used for each model call. |
+| `service_tier` | `priority` | `standard` or `priority`, for `google/*` models only. Google serves priority requests before standard ones, at 1.8 times the standard price per token for Gemini 4 Neon. Priority requests can still fail when the model is overloaded. Set `standard` for a Google model without a priority tier. The job log and summary show the tier that Google used for each model call. |
 | `profile` | empty | Optional profile overlay; empty means in-repo docs and skills only. |
 | `post` | `"true"` | `"false"` runs a dry run that only writes `review.md` and `findings.json`. |
 | `timeout_minutes` | `"25"` | Minutes from the start of the action until it stops the review and posts a timeout notice. The PR checkout counts, but only the job's `timeout-minutes` can stop a checkout that hangs. Set that job limit at least 5 higher, plus the time of any earlier steps. With `app_id`, keep the job limit at 55 or below, because the App token expires after one hour. |

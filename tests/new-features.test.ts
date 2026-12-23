@@ -577,3 +577,17 @@ test("--service-tier sets the tier for the review and rejects unknown values", (
 	expect(loadConfig({}).models.default.serviceTier).toBeUndefined();
 	expect(() => loadConfig({ serviceTier: "fast" })).toThrow("--service-tier must be standard or priority, got fast");
 });
+
+test("--service-tier wins over a tier that the config file sets for one stage", () => {
+	const home = mkdtempSync(join(tmpdir(), "openroad-review-home-"));
+	const stage = { model: "google/gemini-4-neon", thinking: "low", serviceTier: "priority" };
+	writeFileSync(join(home, "config.json"), JSON.stringify({ models: { stages: { review: stage } } }));
+	const stageWith = (...flags: string[]) => {
+		const cli = Bun.spawnSync([process.execPath, join(import.meta.dir, "../src/cli/main.ts"), "config", ...flags], {
+			env: { ...process.env, OPENROAD_REVIEW_HOME: home, OPENROAD_REVIEW_MODEL: "" },
+		});
+		return JSON.parse(cli.stdout.toString()).models.stages.review;
+	};
+	expect(stageWith()).toEqual(stage);
+	expect(stageWith("--service-tier", "standard")).toEqual({ ...stage, serviceTier: "standard" });
+});

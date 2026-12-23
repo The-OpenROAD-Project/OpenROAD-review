@@ -89,7 +89,7 @@ export const StageUsage = Type.Object({
 	/** Tool calls by tool name. */
 	tools: Type.Record(Type.String(), Type.Integer()),
 	seconds: Type.Number(),
-	/** Finished model calls by the service tier Google says it used. Set only when the run asked for a tier. */
+	/** Billed model calls by the service tier Google says it used. Set only when the run asked for a tier. */
 	service_tiers: Type.Optional(Type.Record(Type.String(), Type.Integer())),
 	error: Type.Optional(Type.String()),
 });
