@@ -21,7 +21,7 @@ import { parsePrArg, parseRange, resolveTarget, type TargetSpec } from "../sourc
 import { CONFIG_PATH, loadConfig, profileDir, REPO_ROOT } from "./config.ts";
 import { renderSummary } from "./render.ts";
 import { runDirFor, writeRun } from "./runs.ts";
-import { stepSummary, traceLines } from "./trace.ts";
+import { stepSummary, tierNote, traceLines } from "./trace.ts";
 
 const HELP = `openroad-review ${TOOL_VERSION}: generalized solo-agent AI code reviewer. Writes a draft by default; posts to GitHub only with --post.
 
@@ -43,6 +43,7 @@ Options:
   --engine pi|agy      agent harness (default pi; agy kept for benchmarking)
   --model <p/id>       model for review, e.g. google/gemini-4-neon (or OPENROAD_REVIEW_MODEL)
   --thinking <level>   thinking level: off, low, medium, high (default high)
+  --service-tier <t>   service tier for google/* models: standard, priority (default: standard)
   --allow-exec         local-only: enable shell & file edit tools in isolated checkout (blocked in CI)
   --trust-head-docs    load in-repo docs/skills from head instead of base (local dev only)
   --post               post findings as a GitHub PR COMMENT review with inline comments (PR targets only)
@@ -137,6 +138,7 @@ async function main(argv: string[]): Promise<number> {
 			engine: { type: "string" },
 			model: { type: "string" },
 			thinking: { type: "string" },
+			"service-tier": { type: "string" },
 			cases: { type: "string" },
 			only: { type: "string" },
 			resume: { type: "string" },
@@ -157,6 +159,7 @@ async function main(argv: string[]): Promise<number> {
 		engine: values.engine,
 		model: values.model,
 		thinking: values.thinking,
+		serviceTier: values["service-tier"],
 	});
 	const command = positionals[0];
 
@@ -254,7 +257,7 @@ async function main(argv: string[]): Promise<number> {
 			if (e.type === "start") log(`  … ${e.stage}`);
 			if (e.type === "end")
 				log(
-					`  ${e.usage.error ? "✗" : "✓"} ${e.stage} (${e.usage.seconds}s, ${e.usage.tool_calls} tool calls, $${e.usage.cost_usd.toFixed(2)})${e.usage.error ? `: ${e.usage.error}` : ""}`,
+					`  ${e.usage.error ? "✗" : "✓"} ${e.stage} (${e.usage.seconds}s, ${e.usage.tool_calls} tool calls, $${e.usage.cost_usd.toFixed(2)}${tierNote(e.usage)})${e.usage.error ? `: ${e.usage.error}` : ""}`,
 				);
 		},
 	});

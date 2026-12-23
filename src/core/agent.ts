@@ -9,6 +9,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+	type AgentSession,
 	createAgentSession,
 	createExtensionRuntime,
 	ModelRuntime,
@@ -23,10 +24,16 @@ import { isCiEnvironment, submitTool } from "./tools.ts";
 
 export type ThinkingLevel = "off" | "low" | "medium" | "high";
 
+/** Gemini service tier. Google serves `priority` before `standard` and bills it at a premium. */
+export const SERVICE_TIERS = ["standard", "priority"] as const;
+export type ServiceTier = (typeof SERVICE_TIERS)[number];
+
 export interface ModelChoice {
 	/** "provider/model-id", e.g. "google/gemini-4-neon" */
 	model: string;
 	thinking: ThinkingLevel;
+	/** Tier to request from google/* models; other providers ignore it. Omitted: the API default, which is standard. */
+	serviceTier?: ServiceTier;
 }
 
 export interface StageSpec<S extends TSchema> {
@@ -187,6 +194,50 @@ export function emptyUsage(stage: string, model: string): StageUsage {
 	};
 }
 
+/** Google's priority list prices for Gemini 4 Neon are 1.8 times standard for input, output and cached input. */
+const PRIORITY_PRICE_FACTOR = 1.8;
+
+/**
+ * Requests `tier` on every model call of the session, and counts the tier Google
+ * reports for each response. Google downgrades priority overflow to standard, at
+ * the standard price, so only a response served as priority costs the premium.
+ */
+export function trackServiceTier(
+	agent: Pick<AgentSession["agent"], "onPayload" | "onProviderStreamEvent" | "subscribe">,
+	tier: ServiceTier,
+	usage: StageUsage,
+	prices: Prices,
+): { premiumUsd: () => number } {
+	const served: Record<string, number> = {};
+	usage.service_tiers = served;
+	let current = "unreported";
+	let premium = 0;
+
+	const onPayload = agent.onPayload;
+	agent.onPayload = async (payload, model) => {
+		const params = ((await onPayload?.(payload, model)) ?? payload) as { config?: object };
+		current = "unreported";
+		return { ...params, config: { ...params.config, serviceTier: tier } };
+	};
+	const onProviderStreamEvent = agent.onProviderStreamEvent;
+	agent.onProviderStreamEvent = async (data, model) => {
+		current = (data as { usageMetadata?: { serviceTier?: string } }).usageMetadata?.serviceTier ?? current;
+		await onProviderStreamEvent?.(data, model);
+	};
+	agent.subscribe((event) => {
+		if (event.type !== "message_end" || event.message.role !== "assistant") return;
+		const u = event.message.usage;
+		// A refused call (503) used no tokens. A call that failed later did, and Google bills it.
+		if (u.input + u.output + u.cacheRead === 0) return;
+		served[current] = (served[current] ?? 0) + 1;
+		if (current !== "priority") return;
+		premium +=
+			listCost(prices, { input_tokens: u.input, output_tokens: u.output, cache_read_tokens: u.cacheRead }) *
+			(PRIORITY_PRICE_FACTOR - 1);
+	});
+	return { premiumUsd: () => premium };
+}
+
 function loader(system: string): ResourceLoader {
 	return {
 		getExtensions: () => ({ extensions: [], errors: [], runtime: createExtensionRuntime() }),
@@ -268,6 +319,10 @@ export async function runPiStage<S extends TSchema>(spec: StageSpec<S>, onEvent?
 					retry: { enabled: true, maxRetries: 8, baseDelayMs: 5000 },
 				}),
 			});
+			const tier =
+				spec.model.serviceTier && model.provider === "google"
+					? trackServiceTier(session.agent, spec.model.serviceTier, usage, model.cost)
+					: undefined;
 			try {
 				session.subscribe((event) => {
 					if (event.type === "tool_execution_start") {
@@ -295,7 +350,7 @@ export async function runPiStage<S extends TSchema>(spec: StageSpec<S>, onEvent?
 				transcript = session.messages as unknown[];
 				for (const m of transcript as { role?: string; usage?: { reasoning?: number } }[])
 					if (m.role === "assistant") usage.thinking_tokens += m.usage?.reasoning ?? 0;
-				usage.cost_usd = listCost(model.cost, usage);
+				usage.cost_usd = listCost(model.cost, usage) + (tier?.premiumUsd() ?? 0);
 				if (submit.result() === undefined) {
 					const lastError = (transcript as { role?: string; stopReason?: string; errorMessage?: string }[])
 						.filter((m) => m.role === "assistant" && m.stopReason === "error" && m.errorMessage)

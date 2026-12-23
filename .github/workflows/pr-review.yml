@@ -28,6 +28,11 @@ on:
         required: false
         type: string
         default: high
+      service_tier:
+        description: Service tier for google/* models (standard, priority)
+        required: false
+        type: string
+        default: priority
       profile:
         description: Optional profile name or path (empty = zero-config in-repo docs and skills)
         required: false
@@ -98,6 +103,7 @@ jobs:
           private_key: ${{ secrets.OPENROAD_REVIEW_APP_PRIVATE_KEY }}
           model: ${{ inputs.model }}
           thinking: ${{ inputs.thinking }}
+          service_tier: ${{ inputs.service_tier }}
           profile: ${{ inputs.profile }}
           post: ${{ inputs.post }}
           timeout_minutes: "30"
