@@ -66,13 +66,15 @@ inputs:
   timeout_minutes:
     description: >-
       Minutes from the start of the action until it stops the review and posts a
-      "timed out" notice on the pull request. The PR checkout counts, but only
+      "timed out" notice on the pull request. After two thirds of this time (30
+      of 45 minutes) the reviewer is asked to submit its verified findings, and
+      the review says that it stopped early. The PR checkout counts, but only
       the job's timeout-minutes can stop a checkout that hangs. Set that job
       limit at least 5 higher, plus the time of any earlier steps, so the notice
       is posted before GitHub kills the job. With app_id, keep the job limit at
       55 or below: the App token that posts the notice expires after one hour.
     required: false
-    default: "25"
+    default: "45"
   github_token:
     description: >-
       Fallback GitHub token used when app_id is not set. Needs contents read,
@@ -97,7 +99,9 @@ outputs:
     description: Whether the review gate decided to run ("true" or "false").
     value: ${{ steps.gate.outputs.run }}
   review_dir:
-    description: Directory holding review.md and findings.json for this run.
+    description: >-
+      Directory holding review.md, findings.json and transcripts/ for this run. A
+      review that was stopped has only its transcripts.
     value: ${{ steps.review.outputs.review_dir }}
 
 runs:
@@ -167,6 +171,7 @@ runs:
         ACTION_PATH: ${{ github.action_path }}
         PR_NUMBER: ${{ steps.gate.outputs.pr_number }}
         HEAD_SHA: ${{ steps.gate.outputs.head_sha }}
+        SOFT_DEADLINE: ${{ steps.gate.outputs.soft_deadline }}
         DEADLINE: ${{ steps.gate.outputs.deadline }}
         INPUT_CHECKOUT_PATH: ${{ inputs.checkout_path }}
         INPUT_MODEL: ${{ inputs.model }}
@@ -197,7 +202,10 @@ runs:
           "--model" "${INPUT_MODEL}"
           "--thinking" "${INPUT_THINKING}"
           "--service-tier" "${INPUT_SERVICE_TIER}"
-          # Audit log: every tool call, thought summary and interim message.
+          "--soft-deadline" "${SOFT_DEADLINE}"
+          "--deadline" "${DEADLINE}"
+          # Audit log: every tool call, thought summary and interim message, and
+          # the timing, tokens, retries and errors of every model turn.
           "--trace"
         )
         if [ -n "${INPUT_PROFILE}" ]; then
@@ -210,22 +218,25 @@ runs:
         if [ "${INPUT_POST}" = "true" ]; then
           args+=("--post")
         fi
+        # Set before the review runs, so a caller can upload the transcript of a
+        # review that was stopped.
+        echo "review_dir=${OPENROAD_REVIEW_HOME}/runs" >> "${GITHUB_OUTPUT}"
         report_timeout() {
           echo "timed_out=true" >> "${GITHUB_OUTPUT}"
-          echo "::warning::review stopped at the ${INPUT_TIMEOUT_MINUTES}-minute limit"
+          echo "::warning::review did not finish within the ${INPUT_TIMEOUT_MINUTES}-minute limit"
           exit 1
         }
         remaining=$((DEADLINE - $(date +%s)))
         if [ "${remaining}" -le 0 ]; then report_timeout; fi
         status=0
         timeout --kill-after=30s "${remaining}s" bun "${ACTION_PATH}/src/cli/main.ts" "${args[@]}" || status=$?
-        # 124: stopped at the limit. A review that ignores that signal is killed
-        # later with 137, which an out-of-memory kill also returns.
+        # 124: stopped at the limit, or the reviewer submitted nothing before it.
+        # A review that ignores the stop signal is killed later with 137, which an
+        # out-of-memory kill also returns.
         if [ "${status}" -eq 124 ] || { [ "${status}" -eq 137 ] && [ "$(date +%s)" -ge "${DEADLINE}" ]; }; then
           report_timeout
         fi
-        if [ "${status}" -ne 0 ]; then exit "${status}"; fi
-        echo "review_dir=${OPENROAD_REVIEW_HOME}/runs" >> "${GITHUB_OUTPUT}"
+        exit "${status}"
 
     - name: Finalize review
       if: ${{ always() && steps.gate.outputs.run == 'true' }}

@@ -13,6 +13,8 @@ import {
 	type MergeAssessment,
 	type RunResult,
 	type Severity,
+	STOPPED_EARLY_NO_FINDINGS,
+	STOPPED_EARLY_NOTICE,
 } from "../core/schema.ts";
 
 /** Hidden HTML marker embedded in review and inline comment bodies so CI can identify prior bot reviews. */
@@ -312,13 +314,16 @@ export function buildReviewPayload(
 	const summaryParts: string[] = [
 		"## OpenROAD Review",
 		"",
+		...(result.stopped_early ? ["> [!WARNING]", `> **Review stopped early.** ${STOPPED_EARLY_NOTICE}`, ""] : []),
 		formatMergeAssessment(neutralizeAssessment(result.merge_assessment), {
 			blobUrl: `https://github.com/${result.target.repo}/blob/${result.target.head}`,
 			code,
 		}),
 		"",
 	];
-	if (findings.length === 0) {
+	if (findings.length === 0 && result.stopped_early) {
+		summaryParts.push(STOPPED_EARLY_NO_FINDINGS);
+	} else if (findings.length === 0) {
 		summaryParts.push("> [!TIP]", "> **✅ No correctness findings.**");
 	} else {
 		const counts = [bugs ? `**${plural(bugs, "bug")}**` : "", questions ? `**${plural(questions, "question")}**` : ""]

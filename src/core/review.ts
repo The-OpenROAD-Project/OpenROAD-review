@@ -16,6 +16,7 @@ import {
 	type StageEvent,
 } from "./agent.ts";
 import { AgyEngine } from "./agy.ts";
+import type { Deadline } from "./deadline.ts";
 import { ENGINE_PROMPTS_DIR, fingerprint, matchesAny, notesFor, type Profile } from "./profile.ts";
 import {
 	type EngineName,
@@ -56,6 +57,8 @@ export interface ReviewInput {
 	allowExec?: boolean;
 	/** Load in-repo docs/skills from `head` instead of `base`. Default false (base only, safe against PR prompt injection). */
 	trustHeadDocs?: boolean;
+	/** When the reviewer must submit what it has verified, and when the caller kills the process. pi only. */
+	deadline?: Deadline;
 	onEvent?: (e: StageEvent) => void;
 }
 
@@ -84,9 +87,12 @@ export function fill(template: string, values: Record<string, string>): string {
 	return template.replace(/\{\{(\w+)\}\}/g, (m, key: string) => values[key] ?? m);
 }
 
-/** A change with an open bug or question is not one to merge unreviewed. */
-export function assessmentProblem(s: SoloOutput): string | undefined {
+/** A change with an open bug or question, or one that was not fully reviewed, is not one to merge unreviewed. */
+export function assessmentProblem(s: SoloOutput, stoppedEarly = false): string | undefined {
 	const a = s.merge_assessment;
+	if (a.verdict === "auto-merge" && stoppedEarly) {
+		return "merge_assessment.verdict is auto-merge but you stopped before the review was complete; use human-review and name in focus the places you did not check";
+	}
 	if (a.verdict === "auto-merge" && s.findings.length > 0) {
 		return "merge_assessment.verdict is auto-merge but you reported findings; a change with an open bug or question needs human-review";
 	}
@@ -111,6 +117,9 @@ export async function review(input: ReviewInput): Promise<ReviewOutput> {
 		if (engineName !== "pi") {
 			throw new Error("--allow-exec is only supported with --engine pi.");
 		}
+	}
+	if (input.deadline && engineName !== "pi") {
+		throw new Error("A deadline is only supported with --engine pi.");
 	}
 
 	const workspace = await Workspace.create({
@@ -224,9 +233,9 @@ async function reviewWith(
 				profile && profile.hygieneChecks.length > 0
 					? "Submit your merge assessment, verified findings, and one item per hygiene check."
 					: "Submit your merge assessment and verified findings.",
-			check: (s) => {
+			check: (s, stoppedEarly) => {
 				const problems: string[] = [];
-				const problem = assessmentProblem(s);
+				const problem = assessmentProblem(s, stoppedEarly);
 				if (problem) problems.push(problem);
 				if (profile && profile.hygieneChecks.length > 0) {
 					const seen = (s.hygiene ?? []).map((i) => i.check);
@@ -236,6 +245,7 @@ async function reviewWith(
 				return problems.length ? problems.join("; ") : undefined;
 			},
 			model: modelFor(models, "review"),
+			deadline: input.deadline,
 		},
 		input.onEvent,
 	);
@@ -262,6 +272,7 @@ async function reviewWith(
 		discovered_skills: repoCtx.skills.map((s) => s.name),
 		started_at: startedAt.toISOString(),
 		finished_at: finishedAt.toISOString(),
+		stopped_early: run.stoppedEarly || undefined,
 		target: {
 			kind: target.kind,
 			repo: target.repo,

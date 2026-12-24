@@ -7,7 +7,7 @@
  */
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
-import type { RunResult } from "../core/schema.ts";
+import { type RunResult, STOPPED_EARLY_NOTICE } from "../core/schema.ts";
 import { REVIEW_MARKER } from "../source/github-post.ts";
 import {
 	type ActionsLogger,
@@ -155,12 +155,12 @@ export function formatCheckRunTitle(outcome: string, result?: RunResult): string
 	const bugs = result.findings.filter((f) => f.kind === "bug").length;
 	const questions = result.findings.filter((f) => f.kind === "question").length;
 	if (bugs === 0 && questions === 0) {
-		return "No correctness findings";
+		return result.stopped_early ? "Stopped early: no correctness findings so far" : "No correctness findings";
 	}
 	const parts: string[] = [];
 	if (bugs > 0) parts.push(`${bugs} ${bugs === 1 ? "bug" : "bugs"}`);
 	if (questions > 0) parts.push(`${questions} ${questions === 1 ? "question" : "questions"}`);
-	return parts.join(", ");
+	return `${result.stopped_early ? "Stopped early: " : ""}${parts.join(", ")}`;
 }
 
 export function formatCheckRunSummary(
@@ -182,6 +182,7 @@ export function formatCheckRunSummary(
 	const model = result.usage[0]?.model;
 
 	const lines: string[] = [
+		...(result.stopped_early ? [`**Review stopped early.** ${STOPPED_EARLY_NOTICE}`, ""] : []),
 		`- **Findings:** ${bugs} ${bugs === 1 ? "bug" : "bugs"}, ${questions} ${questions === 1 ? "question" : "questions"}${hygieneFlags > 0 ? `, ${hygieneFlags} hygiene ${hygieneFlags === 1 ? "flag" : "flags"}` : ""}`,
 	];
 	const a = result.merge_assessment;

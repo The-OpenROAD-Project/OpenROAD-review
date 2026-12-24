@@ -67,10 +67,19 @@ export interface GateResult {
 	headSha?: string;
 	commentId?: number;
 	checkRunId?: number;
+	/** Unix time in seconds at which the reviewer is asked to submit what it has. */
+	softDeadline?: number;
 	/** Unix time in seconds at which the review counts as timed out. */
 	deadline?: number;
 	reason: string;
 }
+
+/**
+ * Share of the time limit after which the reviewer is asked to submit what it
+ * has: 30 of the default 45 minutes. The rest is for the turn in flight, the
+ * submit, and posting.
+ */
+const SOFT_LIMIT_SHARE = 2 / 3;
 
 export type PermissionChecker = (username: string) => Promise<CollaboratorPermission | null>;
 
@@ -234,6 +243,7 @@ export async function runGate(opts: RunGateOptions = {}): Promise<GateResult> {
 			head_sha: "",
 			comment_id: "",
 			check_run_id: "",
+			soft_deadline: "",
 			deadline: "",
 		});
 		return { run: false, reason };
@@ -253,7 +263,9 @@ export async function runGate(opts: RunGateOptions = {}): Promise<GateResult> {
 		throw new Error(`timeout_minutes must be a positive integer, got "${env.INPUT_TIMEOUT_MINUTES ?? ""}"`);
 	}
 	const now = opts.now ?? (() => new Date());
-	const deadline = Math.floor(now().getTime() / 1000) + timeoutMinutes * 60;
+	const start = Math.floor(now().getTime() / 1000);
+	const softDeadline = start + Math.round(timeoutMinutes * 60 * SOFT_LIMIT_SHARE);
+	const deadline = start + timeoutMinutes * 60;
 
 	const pr = await gh.getPullRequest(repo, decision.prNumber);
 	if (decision.source !== "explicit" && pr.state !== "open") {
@@ -301,6 +313,7 @@ export async function runGate(opts: RunGateOptions = {}): Promise<GateResult> {
 		head_sha: headSha,
 		comment_id: decision.commentId !== undefined ? String(decision.commentId) : "",
 		check_run_id: checkRunId !== undefined ? String(checkRunId) : "",
+		soft_deadline: String(softDeadline),
 		deadline: String(deadline),
 	});
 
@@ -310,6 +323,7 @@ export async function runGate(opts: RunGateOptions = {}): Promise<GateResult> {
 		headSha,
 		commentId: decision.commentId,
 		checkRunId,
+		softDeadline,
 		deadline,
 		reason: decision.reason,
 	};

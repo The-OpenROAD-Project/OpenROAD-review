@@ -120,7 +120,9 @@ with write access can also comment `/review` to request a review on demand
 (including on drafts). The reusable workflow handles event filtering, per-PR
 concurrency, read-only PR checkout, comment reactions (`👀` → `🚀`/`😕`), the
 neutral `OpenROAD Review` check run, a notice on the PR when a review times out
-or fails, and minimizing earlier bot reviews as outdated.
+or fails, and minimizing earlier bot reviews as outdated. After 30 minutes, a
+review is asked to submit what it has verified, and says that it stopped early.
+After 45 minutes, it is stopped.
 
 Full inputs, direct composite-action examples, private-org examples, and the CI
 security model are in [docs/ci.md](docs/ci.md); GitHub App setup is in
@@ -169,7 +171,7 @@ openroad-review 12345 --model anthropic/claude-sonnet-4-5 --thinking medium
 openroad-review 12345 --allow-exec          # local: let it run targeted tests
 openroad-review 12345 --post                # post a COMMENT review with inline comments
 openroad-review 12345 --json                # findings.json on stdout
-openroad-review 12345 --trace               # log tool calls and thought summaries as they happen
+openroad-review 12345 --trace               # log tool calls, thought summaries and model turns as they happen
 openroad-review config                      # print the resolved configuration
 ```
 

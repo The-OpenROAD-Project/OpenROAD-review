@@ -6,9 +6,11 @@ import { parseArgs } from "node:util";
 import { runBench } from "../bench/bench.ts";
 import { compareRuns } from "../bench/compare.ts";
 import { OPENROAD_REVIEW_HOME, resolveModel } from "../core/agent.ts";
+import { parseDeadline } from "../core/deadline.ts";
 import { loadProfile, type Profile } from "../core/profile.ts";
 import { review, TOOL_VERSION } from "../core/review.ts";
 import { assertLocalExecAllowed } from "../core/tools.ts";
+import type { TurnEvent } from "../core/turn-log.ts";
 import { gitRaw } from "../source/git.ts";
 import {
 	buildReviewPayload,
@@ -20,8 +22,8 @@ import { detectRepoFromGit } from "../source/repo-context.ts";
 import { parsePrArg, parseRange, resolveTarget, type TargetSpec } from "../source/target.ts";
 import { CONFIG_PATH, loadConfig, profileDir, REPO_ROOT } from "./config.ts";
 import { renderSummary } from "./render.ts";
-import { runDirFor, writeRun } from "./runs.ts";
-import { stepSummary, tierNote, traceLines } from "./trace.ts";
+import { runDirFor, writeRun, writeTranscript } from "./runs.ts";
+import { stepSummary, stopLine, tierNote, traceLines } from "./trace.ts";
 
 const HELP = `openroad-review ${TOOL_VERSION}: generalized solo-agent AI code reviewer. Writes a draft by default; posts to GitHub only with --post.
 
@@ -47,9 +49,14 @@ Options:
   --allow-exec         local-only: enable shell & file edit tools in isolated checkout (blocked in CI)
   --trust-head-docs    load in-repo docs/skills from head instead of base (local dev only)
   --post               post findings as a GitHub PR COMMENT review with inline comments (PR targets only)
+  --soft-deadline <t>  epoch seconds when the reviewer must stop and submit its verified findings;
+                       the review then says that it stopped early (needs --deadline)
+  --deadline <t>       epoch seconds when the caller kills this process; exits 124 when the reviewer
+                       submits nothing before it (one review with --engine pi only)
   --cases <file>       benchmark cases (default bench/openroad/cases.json)
   --json               print findings.json to stdout instead of the summary
-  --trace              log every tool call, thought summary and interim message (audit log; CI uses it)
+  --trace              log every tool call, thought summary, interim message, and the timing, tokens,
+                       retries and errors of every model turn (audit log; CI uses it)
 
 Config: ${CONFIG_PATH}
 Keys:   GEMINI_API_KEY (default models), ANTHROPIC_API_KEY or OPENAI_API_KEY for other providers.`;
@@ -57,6 +64,9 @@ Keys:   GEMINI_API_KEY (default models), ANTHROPIC_API_KEY or OPENAI_API_KEY for
 function log(s: string) {
 	process.stderr.write(`${s}\n`);
 }
+
+/** What `timeout` returns when it stops a command, so action.yml treats both cases as a timeout. */
+const EXIT_TIMED_OUT = 124;
 
 function die(msg: string): never {
 	log(`error: ${msg}`);
@@ -134,6 +144,8 @@ async function main(argv: string[]): Promise<number> {
 			"repo-path": { type: "string" },
 			checkout: { type: "string" },
 			"expect-head": { type: "string" },
+			"soft-deadline": { type: "string" },
+			deadline: { type: "string" },
 			profile: { type: "string" },
 			engine: { type: "string" },
 			model: { type: "string" },
@@ -186,6 +198,10 @@ async function main(argv: string[]): Promise<number> {
 		assertLocalExecAllowed();
 		if (cfg.engine !== "pi") die("--allow-exec is only supported with --engine pi.");
 	}
+
+	const deadline = parseDeadline(values["soft-deadline"], values.deadline);
+	if (deadline && command === "bench") die("--deadline applies to one review, not to bench.");
+	if (deadline && cfg.engine !== "pi") die("--deadline is only supported with --engine pi.");
 
 	const repoPath = await resolveRepoPath(cfg.repoPath);
 	if (!repoPath) die(`no git repo found; run inside a clone, pass --repo-path, or set repo_path in ${CONFIG_PATH}`);
@@ -242,6 +258,16 @@ async function main(argv: string[]): Promise<number> {
 	log(
 		`Reviewing ${target.base.slice(0, 12)}..${target.head.slice(0, 12)}: ${target.files.length} files, +${target.additions} −${target.deletions}; model ${cfg.models.default.model}, ${cfg.engine}${allowExec ? ", local-exec" : ""}`,
 	);
+	const dir = runDirFor(cfg.runsDir, target, new Date().toISOString());
+	let lastTurn: { event: TurnEvent; at: number } | undefined;
+	// The default action would kill the run without a word about the request in flight.
+	for (const [signal, code] of [["SIGTERM", 143], ["SIGINT", 130]] as const) {
+		process.once(signal, () => {
+			const seconds = lastTurn ? Math.round((performance.now() - lastTurn.at) / 100) / 10 : 0;
+			log(stopLine(signal, lastTurn?.event, seconds));
+			process.exit(code);
+		});
+	}
 	const output = await review({
 		target,
 		repoPath,
@@ -252,8 +278,13 @@ async function main(argv: string[]): Promise<number> {
 		expectHead,
 		allowExec,
 		trustHeadDocs: Boolean(values["trust-head-docs"]),
+		deadline,
 		onEvent: (e) => {
 			if (values.trace) for (const line of traceLines(e)) log(`    ${line}`);
+			if (e.type === "message") writeTranscript(dir, e.stage, e.transcript);
+			if (e.type === "request" || e.type === "response" || e.type === "turn" || e.type === "retry")
+				lastTurn = { event: e, at: performance.now() };
+			if (e.type === "deadline") log(`  ! ${e.stage}: ${e.message}`);
 			if (e.type === "start") log(`  … ${e.stage}`);
 			if (e.type === "end")
 				log(
@@ -261,7 +292,6 @@ async function main(argv: string[]): Promise<number> {
 				);
 		},
 	});
-	const dir = runDirFor(cfg.runsDir, output.result.target, output.result.started_at);
 	writeRun(dir, output);
 	const summaryFile = process.env.GITHUB_STEP_SUMMARY;
 	if (values.trace && summaryFile) appendFileSync(summaryFile, stepSummary(output.result));
@@ -270,7 +300,7 @@ async function main(argv: string[]): Promise<number> {
 	if (failed) {
 		// An incomplete review must never look like a clean one on the PR.
 		log(`Review did not complete (${failed.stage}: ${failed.error}); nothing posted. Draft: ${join(dir, "review.md")}`);
-		return 1;
+		return output.result.stopped_early ? EXIT_TIMED_OUT : 1;
 	}
 
 	if (values.post && target.pr !== undefined) {

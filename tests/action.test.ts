@@ -399,6 +399,7 @@ describe("runGate end-to-end with fake fetch", () => {
 				headSha: "deadbeef1234",
 				commentId: 555,
 				checkRunId: 8888,
+				softDeadline: 2000,
 				deadline: 2500,
 			});
 
@@ -408,7 +409,9 @@ describe("runGate end-to-end with fake fetch", () => {
 			expect(outputText).toContain("head_sha=deadbeef1234\n");
 			expect(outputText).toContain("comment_id=555\n");
 			expect(outputText).toContain("check_run_id=8888\n");
-			expect(outputText).toContain("deadline=2500\n");
+			// 25 minutes from second 1000: the soft limit is at two thirds.
+			expect(outputText).toContain("soft_deadline=2000\n");
+			expect(outputText).toContain("\ndeadline=2500\n");
 
 			const reactionCall = calls.find((c) => c.url.endsWith("/reactions"));
 			expect(reactionCall?.body).toEqual({ content: "eyes" });

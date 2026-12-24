@@ -281,7 +281,7 @@ export class AgyEngine implements Engine {
 					? [`no structured result (${run.status ?? `exit ${run.code}`}): ${run.stderr.trim().split("\n")[0] ?? ""}`]
 					: !Value.Check(spec.output, candidate)
 						? [...Value.Errors(spec.output, candidate)].slice(0, 8).map((e) => `${e.instancePath || "/"}: ${e.message}`)
-						: [spec.check?.(candidate as Static<S>)].filter((x): x is string => !!x);
+						: [spec.check?.(candidate as Static<S>, false)].filter((x): x is string => !!x);
 				if (problems.length === 0) {
 					output = candidate as Static<S>;
 					break;
@@ -300,6 +300,6 @@ export class AgyEngine implements Engine {
 		}
 		usage.seconds = Math.round((performance.now() - started) / 100) / 10;
 		onEvent?.({ type: "end", stage: spec.name, usage });
-		return { output, usage, transcript };
+		return { output, stoppedEarly: false, usage, transcript };
 	}
 }
