@@ -1,7 +1,6 @@
 /**
  * Turns pi's session events into one record per model request, so a slow or
- * stopped review shows where its time went. pi drops a failed request from the
- * transcript when it retries, so this is the only place that shows it.
+ * stopped review shows where its time went.
  */
 import type { AgentSessionEvent } from "@earendil-works/pi-coding-agent";
 
@@ -17,8 +16,8 @@ export interface TurnTokens {
 export type TurnEvent =
 	/** A model request was sent. */
 	| { type: "request"; turn: number; attempt: number }
-	/** The first output of that request arrived. */
-	| { type: "response"; turn: number; attempt: number; wait_seconds: number }
+	/** The first output of that request arrived. `tokens` is updated in place while the rest streams. */
+	| { type: "response"; turn: number; attempt: number; wait_seconds: number; tokens: TurnTokens }
 	| {
 			type: "turn";
 			turn: number;
@@ -29,10 +28,16 @@ export type TurnEvent =
 			tokens: TurnTokens;
 			error?: string;
 	  }
-	/** The request failed, and pi waits `delay_seconds` before the next attempt. */
-	| { type: "retry"; turn: number; retry: number; max_retries: number; delay_seconds: number };
+	/** pi asks the model to summarize a session that nears the context window. */
+	| { type: "compaction_start" }
+	| { type: "compaction"; seconds: number; tokens: TurnTokens; error?: string }
+	/** A request failed, and pi waits `delay_seconds` before the next attempt. No `turn`: the compaction request. */
+	| { type: "retry"; turn?: number; retry: number; max_retries: number; delay_seconds: number; error: string };
 
 const seconds = (ms: number) => Math.round(ms / 100) / 10;
+
+const tokensOf = (u?: { input: number; cacheWrite: number; cacheRead: number; output: number }): TurnTokens =>
+	u ? { input: u.input + u.cacheWrite, cache_read: u.cacheRead, output: u.output } : { input: 0, cache_read: 0, output: 0 };
 
 export class TurnLog {
 	private turn = 0;
@@ -40,6 +45,8 @@ export class TurnLog {
 	private retrying = false;
 	private sentAt = 0;
 	private wait: number | undefined;
+	private streamed = tokensOf();
+	private compactedAt = 0;
 
 	constructor(private readonly emit: (e: TurnEvent) => void) {}
 
@@ -54,9 +61,14 @@ export class TurnLog {
 			this.sentAt = performance.now();
 			this.wait = undefined;
 			this.emit({ type: "request", turn: this.turn, attempt: this.attempt });
-		} else if (event.type === "message_update" && this.wait === undefined) {
+		} else if (event.type === "message_update" && event.message.role === "assistant") {
+			if (this.wait !== undefined) {
+				Object.assign(this.streamed, tokensOf(event.message.usage));
+				return;
+			}
 			this.wait = seconds(performance.now() - this.sentAt);
-			this.emit({ type: "response", turn: this.turn, attempt: this.attempt, wait_seconds: this.wait });
+			this.streamed = tokensOf(event.message.usage);
+			this.emit({ type: "response", turn: this.turn, attempt: this.attempt, wait_seconds: this.wait, tokens: this.streamed });
 		} else if (event.type === "message_end" && event.message.role === "assistant") {
 			const { usage, stopReason, errorMessage } = event.message;
 			const total = seconds(performance.now() - this.sentAt);
@@ -68,8 +80,8 @@ export class TurnLog {
 				attempt: this.attempt,
 				wait_seconds: this.wait ?? total,
 				seconds: total,
-				tokens: { input: usage.input + usage.cacheWrite, cache_read: usage.cacheRead, output: usage.output },
-				error: failed ? (errorMessage ?? stopReason) : undefined,
+				tokens: tokensOf(usage),
+				error: failed ? errorMessage || stopReason : undefined,
 			});
 		} else if (event.type === "auto_retry_start") {
 			this.retrying = true;
@@ -79,9 +91,30 @@ export class TurnLog {
 				retry: event.attempt,
 				max_retries: event.maxAttempts,
 				delay_seconds: seconds(event.delayMs),
+				error: event.errorMessage,
 			});
 		} else if (event.type === "auto_retry_end") {
 			this.retrying = false;
+		} else if (event.type === "compaction_start") {
+			this.compactedAt = performance.now();
+			this.emit({ type: "compaction_start" });
+		} else if (event.type === "summarization_retry_scheduled") {
+			this.emit({
+				type: "retry",
+				retry: event.attempt,
+				max_retries: event.maxAttempts,
+				delay_seconds: seconds(event.delayMs),
+				error: event.errorMessage,
+			});
+		} else if (event.type === "summarization_retry_attempt_start") {
+			this.emit({ type: "compaction_start" });
+		} else if (event.type === "compaction_end") {
+			this.emit({
+				type: "compaction",
+				seconds: seconds(performance.now() - this.compactedAt),
+				tokens: tokensOf(event.result?.usage),
+				error: event.errorMessage || (event.aborted ? "aborted" : undefined),
+			});
 		}
 	}
 }

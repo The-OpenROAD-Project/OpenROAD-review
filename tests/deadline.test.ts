@@ -4,7 +4,7 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fauxAssistantMessage, type FauxProviderHandle, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai";
-import { defineTool, ModelRuntime } from "@earendil-works/pi-coding-agent";
+import { type AgentSessionEvent, defineTool, ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { formatCheckRunSummary, formatCheckRunTitle } from "../src/action/finalize.ts";
 import { renderMarkdown, renderSummary } from "../src/cli/render.ts";
@@ -13,6 +13,7 @@ import { runPiStage, type StageEvent, setModelRuntime } from "../src/core/agent.
 import { LAST_CALL_MESSAGE, lastCallTime, parseDeadline, SOFT_STOP_MESSAGE } from "../src/core/deadline.ts";
 import { assessmentProblem, review } from "../src/core/review.ts";
 import { type RunResult, SoloOutput, STOPPED_EARLY_NO_FINDINGS, STOPPED_EARLY_NOTICE } from "../src/core/schema.ts";
+import { type TurnEvent, TurnLog } from "../src/core/turn-log.ts";
 import { buildReviewPayload } from "../src/source/github-post.ts";
 import { resolveTarget } from "../src/source/target.ts";
 import { makeRepo } from "./helpers.ts";
@@ -116,6 +117,10 @@ async function runScript(replies: Reply[], limits?: { soft: number; hard: number
 	return { run, turns, events, deadlineEvents, transcript: JSON.stringify(run.transcript) };
 }
 
+const modelEvents = (events: StageEvent[]) => events.flatMap((e) => (e.type === "model" ? [e.event] : []));
+/** The `turn.attempt` of each logged request. */
+const requests = (events: StageEvent[]) => modelEvents(events).flatMap((e) => (e.type === "request" ? [`${e.turn}.${e.attempt}`] : []));
+
 describe("soft stop", () => {
 	/** Reaches the soft stop during the first turn and leaves the last call far away. */
 	const SOFT = { soft: 200, hard: HOUR };
@@ -125,8 +130,10 @@ describe("soft stop", () => {
 	};
 
 	test("asks the running model to submit, and marks the review as stopped early", async () => {
-		const { run, turns } = await runScript([lookUntilSoftStop, async () => submit()], SOFT);
+		const { run, turns, events } = await runScript([lookUntilSoftStop, async () => submit()], SOFT);
 		expect(turns).toHaveLength(2);
+		// The accepted submit ends the run, without a third turn that was never sent.
+		expect(requests(events)).toEqual(["1.1", "2.1"]);
 		expect(turns[0]!.seen).not.toContain(SOFT_STOP);
 		expect(turns[1]!.seen).toContain(SOFT_STOP);
 		expect(run.output?.findings).toEqual([]);
@@ -150,6 +157,20 @@ describe("soft stop", () => {
 		expect(run.stoppedEarly).toBe(false);
 		expect(turns).toHaveLength(1);
 		expect(transcript).not.toContain(SOFT_STOP);
+	});
+
+	test("asks for submit alone at once when the model answers in prose", async () => {
+		const { run, turns } = await runScript([lookUntilSoftStop, prose, async () => submit()], SOFT);
+		expect(turns).toHaveLength(3);
+		expect(turns[2]!.seen).toContain(LAST_CALL);
+		expect({ early: run.stoppedEarly, timedOut: run.timedOut, output: run.output?.findings }).toEqual({ early: true, timedOut: false, output: [] });
+	});
+
+	test("does not call a provider failure a timeout", async () => {
+		const denied: Reply = async () => fauxAssistantMessage([], { stopReason: "error", errorMessage: "400 invalid request" });
+		const { run } = await runScript([lookUntilSoftStop, denied, denied, denied], SOFT);
+		expect({ early: run.stoppedEarly, timedOut: run.timedOut }).toEqual({ early: false, timedOut: false });
+		expect(run.usage.error).toBe("stage ended without a valid submit; last model error: 400 invalid request");
 	});
 
 	test("ends a closing turn that hangs after an accepted submit", async () => {
@@ -191,13 +212,31 @@ describe("a model that does not answer the soft stop", () => {
 		expect(run.stoppedEarly).toBe(true);
 	});
 
+	test("gets another request when the first last call hangs", async () => {
+		const lookUntilSoftStop: Reply = async (turn) => {
+			await turn.softStop;
+			return look();
+		};
+		const { run, turns } = await runScript([lookUntilSoftStop, prose, hang, async () => submit()], { soft: 100, hard: 1000 });
+		expect(turns).toHaveLength(4);
+		expect(turns[3]!.seen).toContain(LAST_CALL);
+		expect(run.output?.findings).toEqual([]);
+	});
+
+	test("still gets the last call after every reminder was used", async () => {
+		const { run, turns } = await runScript([prose, prose, hang, async () => submit()], { soft: 300, hard: 900 });
+		expect(turns[3]!.seen).toContain(LAST_CALL);
+		expect(run.output?.findings).toEqual([]);
+	});
+
 	test("does not wait for the retry delay after a provider error", async () => {
 		const overloaded: Reply = async () => fauxAssistantMessage([], { stopReason: "error", errorMessage: "503 overloaded" });
 		const started = performance.now();
-		const { run } = await runScript([overloaded, async () => submit()], SHORT);
+		const { run, transcript } = await runScript([overloaded, async () => submit()], SHORT);
 		expect(performance.now() - started).toBeLessThan(4_000); // The first retry delay is 5 s.
 		expect(run.output?.findings).toEqual([]);
 		expect(run.stoppedEarly).toBe(true);
+		expect(transcript).toContain("503 overloaded");
 	});
 
 	test("cannot use another tool after that", async () => {
@@ -207,27 +246,23 @@ describe("a model that does not answer the soft stop", () => {
 	});
 
 	test("fails as a timeout when it still submits nothing", async () => {
-		const { run, turns } = await runScript([hang, prose], SHORT);
-		expect(turns).toHaveLength(2);
+		const { run } = await runScript([hang, prose, prose], SHORT);
 		expect(run.output).toBeUndefined();
-		expect(run.stoppedEarly).toBe(true);
+		expect({ early: run.stoppedEarly, timedOut: run.timedOut }).toEqual({ early: false, timedOut: true });
 		expect(run.usage.error).toBe("stage ended without a valid submit before the time limit");
 	});
 });
 
 describe("turn log", () => {
-	const turnEvents = (events: StageEvent[]) =>
-		events.filter((e) => e.type === "request" || e.type === "response" || e.type === "turn" || e.type === "retry");
-
 	test("records the wait, tokens, error and retry of every request", async () => {
 		const slow: Reply = async () => {
 			await Bun.sleep(300);
 			return look();
 		};
 		const overloaded: Reply = async () => fauxAssistantMessage([], { stopReason: "error", errorMessage: "503 overloaded" });
-		const { events } = await runScript([slow, overloaded, async () => submit(), prose]);
-		const log = turnEvents(events);
-		expect(log.map((e) => `${e.type} ${e.turn}${"attempt" in e ? `.${e.attempt}` : ""}`)).toEqual([
+		const { events, transcript } = await runScript([slow, overloaded, async () => submit(), prose]);
+		const log = modelEvents(events);
+		expect(log.map((e) => `${e.type} ${"turn" in e ? e.turn : ""}${"attempt" in e ? `.${e.attempt}` : ""}`)).toEqual([
 			"request 1.1",
 			"response 1.1",
 			"turn 1.1",
@@ -248,8 +283,44 @@ describe("turn log", () => {
 		expect(first!.tokens.output).toBeGreaterThan(0);
 		expect(first!.error).toBeUndefined();
 		expect(failed!.error).toBe("503 overloaded");
-		expect(log.find((e) => e.type === "retry")).toMatchObject({ retry: 1, max_retries: 8, delay_seconds: 5 });
+		expect(log.find((e) => e.type === "retry")).toMatchObject({ retry: 1, max_retries: 8, delay_seconds: 5, error: "503 overloaded" });
+		// pi drops the failed request from its own message list.
+		expect(transcript).toContain("503 overloaded");
 	}, 20_000);
+
+	test("names a failure that has no message, and counts streamed tokens", () => {
+		const log: TurnEvent[] = [];
+		const turns = new TurnLog((e) => log.push(e));
+		const message = (output: number, stopReason = "stop") => ({
+			role: "assistant",
+			stopReason,
+			errorMessage: "",
+			usage: { input: 10, cacheWrite: 5, cacheRead: 100, output },
+		});
+		const send = (event: object) => turns.handle(event as AgentSessionEvent);
+		send({ type: "turn_start" });
+		send({ type: "message_update", message: message(1) });
+		send({ type: "message_update", message: message(7) });
+		expect(log.at(-1)).toMatchObject({ type: "response", tokens: { input: 15, cache_read: 100, output: 7 } });
+		send({ type: "message_end", message: message(7, "aborted") });
+		expect(log.at(-1)).toMatchObject({ type: "turn", error: "aborted" });
+	});
+
+	test("records a context compaction and its retry", () => {
+		const log: TurnEvent[] = [];
+		const turns = new TurnLog((e) => log.push(e));
+		const send = (event: object) => turns.handle(event as AgentSessionEvent);
+		send({ type: "compaction_start" });
+		send({ type: "summarization_retry_scheduled", attempt: 1, maxAttempts: 8, delayMs: 5000, errorMessage: "503 overloaded" });
+		send({ type: "summarization_retry_attempt_start" });
+		send({ type: "compaction_end", aborted: false, result: { usage: { input: 10, cacheWrite: 0, cacheRead: 20, output: 30 } } });
+		expect(log).toMatchObject([
+			{ type: "compaction_start" },
+			{ type: "retry", retry: 1, delay_seconds: 5, error: "503 overloaded" },
+			{ type: "compaction_start" },
+			{ type: "compaction", tokens: { input: 10, cache_read: 20, output: 30 }, error: undefined },
+		]);
+	});
 });
 
 describe("limits", () => {
@@ -365,7 +436,7 @@ describe("command line", () => {
 	/** Starts a review whose second model request hangs. */
 	const startReview = (...args: string[]) =>
 		spawn("--range", `${repo.base}..${repo.head}`, "--repo-path", repo.dir, "--trace", ...args);
-	const inSeconds = (n: number) => String(Math.floor(Date.now() / 1000) + n);
+	const inSeconds = (n: number) => String(Math.ceil(Date.now() / 1000) + n);
 
 	test("a hard stop logs the request in flight and leaves the transcript", async () => {
 		const { proc, home } = startReview();
@@ -391,7 +462,7 @@ describe("command line", () => {
 	}, 30_000);
 
 	test("exits like a timeout when the reviewer submits nothing before the limit", async () => {
-		const { proc } = startReview("--soft-deadline", inSeconds(3), "--deadline", inSeconds(6));
+		const { proc } = startReview("--soft-deadline", inSeconds(2), "--deadline", inSeconds(9));
 		const log = await new Response(proc.stderr).text();
 		expect(log).toContain("soft time limit reached");
 		expect(log).toContain("aborting the current turn");

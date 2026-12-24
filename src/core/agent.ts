@@ -55,8 +55,10 @@ export interface StageSpec<S extends TSchema> {
 
 export interface StageRun<S extends TSchema> {
 	output: Static<S> | undefined;
-	/** The deadline ended the stage, so `output` holds only what was verified by then, or nothing. */
+	/** The model was told to stop before it submitted, so `output` holds only what was verified by then. */
 	stoppedEarly: boolean;
+	/** The deadline passed without an output. */
+	timedOut: boolean;
 	usage: StageUsage;
 	transcript: unknown[];
 }
@@ -68,8 +70,8 @@ export type StageEvent =
 	/** The model's thought summary or interim prose, one event per assistant message block. */
 	| { type: "thought" | "text"; stage: string; text: string }
 	/** Timing, tokens, retries and errors of each model request. */
-	| ({ stage: string } & TurnEvent)
-	/** A message was added. `transcript` is the session's message log so far. */
+	| { type: "model"; stage: string; event: TurnEvent }
+	/** A message was added. `transcript` holds every message so far. */
 	| { type: "message"; stage: string; transcript: unknown[] }
 	/** The deadline changed the course of the stage. */
 	| { type: "deadline"; stage: string; message: string }
@@ -308,7 +310,8 @@ export async function runPiStage<S extends TSchema>(spec: StageSpec<S>, onEvent?
 	const submit = submitTool(spec.output, spec.outputDescription, (value) => spec.check?.(value, guard?.stoppedEarly ?? false));
 	const tools = [...spec.tools, submit.tool];
 	const usage = emptyUsage(spec.name, spec.model.model);
-	let transcript: unknown[] = [];
+	// Not `session.messages`, which loses a failed request on a retry and old messages on a compaction.
+	const transcript: unknown[] = [];
 	onEvent?.({ type: "start", stage: spec.name });
 	try {
 		const { rt, model } = await resolveModel(spec.model.model);
@@ -338,11 +341,13 @@ export async function runPiStage<S extends TSchema>(spec: StageSpec<S>, onEvent?
 					? trackServiceTier(session.agent, spec.model.serviceTier, usage, model.cost)
 					: undefined;
 			try {
-				const turns = new TurnLog((e) => onEvent?.({ stage: spec.name, ...e }));
+				const turns = new TurnLog((event) => onEvent?.({ type: "model", stage: spec.name, event }));
 				session.subscribe((event) => {
 					turns.handle(event);
-					if (event.type === "message_end")
-						onEvent?.({ type: "message", stage: spec.name, transcript: session.messages as unknown[] });
+					if (event.type === "message_end") {
+						transcript.push(event.message);
+						onEvent?.({ type: "message", stage: spec.name, transcript });
+					}
 					if (event.type === "tool_execution_start") {
 						usage.tools[event.toolName] = (usage.tools[event.toolName] ?? 0) + 1;
 						onEvent?.({ type: "tool", stage: spec.name, tool: event.toolName, args: event.args });
@@ -367,23 +372,24 @@ export async function runPiStage<S extends TSchema>(spec: StageSpec<S>, onEvent?
 						(message) => onEvent?.({ type: "deadline", stage: spec.name, message }),
 					);
 				await session.prompt(spec.task);
-				for (let i = 0; i < NUDGES && submit.result() === undefined && !guard?.expired; i++)
+				const pending = () => submit.result() === undefined;
+				for (let i = 0; i < NUDGES && pending() && !guard?.stoppedEarly; i++)
 					await session.prompt("You have not called `submit` yet. Call `submit` now with your final result.");
-				if (submit.result() === undefined && guard?.expired) await guard.lastCall();
+				// More than one, because the guard can abort a last call that started before its time.
+				for (let i = 0; i < NUDGES && pending() && guard?.stoppedEarly; i++) await guard.lastCall();
 				const stats = session.getSessionStats();
 				usage.input_tokens = stats.tokens.input;
 				usage.output_tokens = stats.tokens.output;
 				usage.cache_read_tokens = stats.tokens.cacheRead;
 				usage.tool_calls = stats.toolCalls;
-				transcript = session.messages as unknown[];
 				for (const m of transcript as { role?: string; usage?: { reasoning?: number } }[])
 					if (m.role === "assistant") usage.thinking_tokens += m.usage?.reasoning ?? 0;
 				usage.cost_usd = listCost(model.cost, usage) + (tier?.premiumUsd() ?? 0);
-				if (submit.result() === undefined) {
-					const lastError = (transcript as { role?: string; stopReason?: string; errorMessage?: string }[])
+				if (pending()) {
+					const lastError = (session.messages as { role?: string; stopReason?: string; errorMessage?: string }[])
 						.filter((m) => m.role === "assistant" && m.stopReason === "error" && m.errorMessage)
 						.at(-1)?.errorMessage;
-					const ended = `stage ended without a valid submit${guard?.stoppedEarly ? " before the time limit" : ""}`;
+					const ended = `stage ended without a valid submit${guard?.expired ? " before the time limit" : ""}`;
 					usage.error = lastError ? `${ended}; last model error: ${lastError.replace(/\s+/g, " ").slice(0, 300)}` : ended;
 				}
 			} finally {
@@ -398,7 +404,14 @@ export async function runPiStage<S extends TSchema>(spec: StageSpec<S>, onEvent?
 	}
 	usage.seconds = Math.round((performance.now() - started) / 100) / 10;
 	onEvent?.({ type: "end", stage: spec.name, usage });
-	return { output: submit.result(), stoppedEarly: guard?.stoppedEarly ?? false, usage, transcript };
+	const output = submit.result();
+	return {
+		output,
+		stoppedEarly: output !== undefined && (guard?.stoppedEarly ?? false),
+		timedOut: output === undefined && (guard?.expired ?? false),
+		usage,
+		transcript,
+	};
 }
 
 /** Runs one stage on pi; the benchmark judge uses it directly. */

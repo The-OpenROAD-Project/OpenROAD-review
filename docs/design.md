@@ -52,12 +52,13 @@ caller's hard stop:
   it before the next model request, never during one, and single turns in CI have
   taken more than five minutes.
 - **Last call.** A model that has not submitted after two thirds of the remaining
-  time loses its turn, or pi's retry delay. One last prompt offers only `submit`
-  at low thinking. The rest of the time covers that turn, a few retries, and
-  posting.
+  time loses its turn, or pi's retry delay. A new prompt offers only `submit` at
+  low thinking. A model that answers the soft stop in prose gets that prompt at
+  once. The rest of the time covers that turn, a few retries, and posting.
 - **Hard stop.** It stays with the caller, because a process that hangs cannot
-  stop itself. The CLI exits 124 when the reviewer submitted nothing, like
-  `timeout`, so the action reports both cases as a timeout.
+  stop itself. The CLI exits 124 when nothing was submitted by the time of the
+  last call or in it, like `timeout`, so the action reports both cases as a
+  timeout.
 
 A submit made after the model was told to stop sets `stopped_early` in the
 result. Every rendering shows it, because an empty list from an unfinished review
@@ -67,8 +68,9 @@ is not a clean result, and `submit` refuses an `auto-merge` verdict. An accepted
 Without the two flags there are no limits, so local runs and benchmarks do not
 change. The agy engine refuses them.
 
-The turn log (`src/core/turn-log.ts`) reads pi's session events, because pi drops
-a failed request from the transcript when it retries.
+The turn log (`src/core/turn-log.ts`) and the saved transcript come from pi's
+session events. pi's own message list drops a failed request when it retries, and
+old messages when it compacts the session.
 
 ## Untrusted text and trusted base docs
 

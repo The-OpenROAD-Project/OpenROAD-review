@@ -91,7 +91,11 @@ describe.skipIf(process.platform !== "linux")("review step script", () => {
 			stdout: "ignore",
 			stderr: "ignore",
 		});
-		return { code: await proc.exited, timedOut: readFileSync(output, "utf8").includes("timed_out=true") };
+		const code = await proc.exited;
+		const outputs = readFileSync(output, "utf8");
+		// The caller uploads the transcript from here, also after a hard stop.
+		expect(outputs).toMatch(/^review_dir=.+$/m);
+		return { code, timedOut: outputs.includes("timed_out=true") };
 	}
 
 	test("stops a review at the deadline and reports the timeout", async () => {

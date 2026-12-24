@@ -300,6 +300,6 @@ export class AgyEngine implements Engine {
 		}
 		usage.seconds = Math.round((performance.now() - started) / 100) / 10;
 		onEvent?.({ type: "end", stage: spec.name, usage });
-		return { output, stoppedEarly: false, usage, transcript };
+		return { output, stoppedEarly: false, timedOut: false, usage, transcript };
 	}
 }

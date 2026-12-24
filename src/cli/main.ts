@@ -282,8 +282,7 @@ async function main(argv: string[]): Promise<number> {
 		onEvent: (e) => {
 			if (values.trace) for (const line of traceLines(e)) log(`    ${line}`);
 			if (e.type === "message") writeTranscript(dir, e.stage, e.transcript);
-			if (e.type === "request" || e.type === "response" || e.type === "turn" || e.type === "retry")
-				lastTurn = { event: e, at: performance.now() };
+			if (e.type === "model") lastTurn = { event: e.event, at: performance.now() };
 			if (e.type === "deadline") log(`  ! ${e.stage}: ${e.message}`);
 			if (e.type === "start") log(`  … ${e.stage}`);
 			if (e.type === "end")
@@ -300,7 +299,7 @@ async function main(argv: string[]): Promise<number> {
 	if (failed) {
 		// An incomplete review must never look like a clean one on the PR.
 		log(`Review did not complete (${failed.stage}: ${failed.error}); nothing posted. Draft: ${join(dir, "review.md")}`);
-		return output.result.stopped_early ? EXIT_TIMED_OUT : 1;
+		return output.timedOut ? EXIT_TIMED_OUT : 1;
 	}
 
 	if (values.post && target.pr !== undefined) {

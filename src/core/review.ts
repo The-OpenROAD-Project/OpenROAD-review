@@ -68,6 +68,8 @@ export interface ReviewOutput {
 	transcripts: Record<string, unknown[]>;
 	/** Unified diff of the reviewed change (used by --post to map inline comments). */
 	diff: string;
+	/** The deadline passed before the reviewer submitted anything. */
+	timedOut: boolean;
 }
 
 const CORE_FOCUSES = [
@@ -296,5 +298,5 @@ async function reviewWith(
 			seconds: Math.round((finishedAt.getTime() - startedAt.getTime()) / 100) / 10,
 		},
 	};
-	return { result, transcripts, diff };
+	return { result, transcripts, diff, timedOut: run.timedOut };
 }

@@ -9,7 +9,7 @@
  */
 import type { StageEvent } from "../core/agent.ts";
 import { type RunResult, type StageUsage, STOPPED_EARLY_NOTICE } from "../core/schema.ts";
-import type { TurnEvent } from "../core/turn-log.ts";
+import type { TurnEvent, TurnTokens } from "../core/turn-log.ts";
 
 const MAX_ARGS = 300;
 const MAX_TEXT = 4000;
@@ -34,6 +34,24 @@ export function formatToolArgs(args: unknown): string {
 }
 
 const turnName = (e: { turn: number; attempt: number }) => `turn ${e.turn}${e.attempt > 1 ? `, attempt ${e.attempt}` : ""}`;
+const tokenText = (t: TurnTokens) => `tokens ${t.input} in, ${t.cache_read} cached, ${t.output} out`;
+const errorText = (error?: string) => (error ? `, error: ${clip(error.replace(/\s+/g, " "), MAX_ARGS)}` : "");
+
+/** One line for each finished model request and each retry. */
+function modelLines(e: TurnEvent): string[] {
+	switch (e.type) {
+		case "turn":
+			return [`${turnName(e)}: waited ${e.wait_seconds}s, took ${e.seconds}s, ${tokenText(e.tokens)}${errorText(e.error)}`];
+		case "compaction":
+			return [`context compaction: took ${e.seconds}s, ${tokenText(e.tokens)}${errorText(e.error)}`];
+		case "retry":
+			return [`${retryName(e)}: retry ${e.retry} of ${e.max_retries} in ${e.delay_seconds}s${errorText(e.error)}`];
+		default:
+			return [];
+	}
+}
+
+const retryName = (e: { turn?: number }) => (e.turn === undefined ? "context compaction" : `turn ${e.turn}`);
 
 /** The log lines for one stage event, or none for events the trace does not show. */
 export function traceLines(e: StageEvent): string[] {
@@ -53,16 +71,8 @@ export function traceLines(e: StageEvent): string[] {
 			lines = [`${tag} ${label}:`, ...body.map((l) => `${tag}   ${l}`)];
 			break;
 		}
-		case "turn": {
-			const { input, cache_read, output } = e.tokens;
-			const error = e.error ? `, error: ${clip(e.error.replace(/\s+/g, " "), MAX_ARGS)}` : "";
-			lines = [
-				`${tag} ${turnName(e)}: waited ${e.wait_seconds}s, took ${e.seconds}s, tokens ${input} in, ${cache_read} cached, ${output} out${error}`,
-			];
-			break;
-		}
-		case "retry":
-			lines = [`${tag} turn ${e.turn}: retry ${e.retry} of ${e.max_retries} in ${e.delay_seconds}s`];
+		case "model":
+			lines = modelLines(e.event).map((l) => `${tag} ${l}`);
 			break;
 		default:
 			return [];
@@ -77,11 +87,15 @@ export function stopLine(signal: string, last: TurnEvent | undefined, seconds: n
 			case "request":
 				return `in ${turnName(last)}, after ${seconds}s without a response`;
 			case "response":
-				return `in ${turnName(last)}, which waited ${last.wait_seconds}s and was still writing ${seconds}s later`;
+				return `in ${turnName(last)}, which waited ${last.wait_seconds}s and was still writing ${seconds}s later, ${tokenText(last.tokens)} reported so far`;
 			case "retry":
-				return `in turn ${last.turn}, ${seconds}s into the ${last.delay_seconds}s delay before retry ${last.retry}`;
+				return `in ${retryName(last)}, ${seconds}s into the ${last.delay_seconds}s delay before retry ${last.retry}`;
+			case "compaction_start":
+				return `in a context compaction, after ${seconds}s without a result`;
 			case "turn":
 				return `${seconds}s after the response of ${turnName(last)}`;
+			case "compaction":
+				return `${seconds}s after a context compaction`;
 			default:
 				return "before the first model request";
 		}

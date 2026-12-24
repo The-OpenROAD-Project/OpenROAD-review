@@ -5,8 +5,8 @@
  * finding that was not submitted. Before it, a pi session gets two limits:
  * 1. Soft stop: a steering message asks for `submit`. pi delivers it before the
  *    next model request, so a turn in flight ends first.
- * 2. Last call: the turn in flight is aborted, and one last prompt offers only
- *    `submit`. This covers a model that does not answer the soft stop.
+ * 2. Last call: the turn in flight is aborted, and a new prompt offers only
+ *    `submit`. A model that answers the soft stop without a submit gets it at once.
  */
 import type { AgentSession } from "@earendil-works/pi-coding-agent";
 
@@ -53,9 +53,10 @@ export function lastCallTime({ soft, hard }: Deadline): number {
 
 /** Applies both limits to one session. The owner must call `stop()` on every exit path. */
 export class DeadlineGuard {
-	/** The last call is due: only `lastCall()` may prompt the session. */
+	/** The time for the last call has come. */
 	expired = false;
 	private asked = false;
+	private runEnded = false;
 	private submittedEarly: boolean | undefined;
 	private readonly timers: ReturnType<typeof setTimeout>[];
 
@@ -70,6 +71,13 @@ export class DeadlineGuard {
 			setTimeout(() => this.softStop(), Math.max(0, deadline.soft - now)),
 			setTimeout(() => this.cutOff(), Math.max(0, lastCallTime(deadline) - now)),
 		];
+		// pi's loop does not check for an abort between a tool call and the next
+		// turn, so without this it would still compact the session or log an empty turn.
+		const finishTurn = session.agent.finishTurn;
+		session.agent.finishTurn = async (turn, signal) => {
+			const decision = await finishTurn?.(turn, signal);
+			return this.runEnded ? { action: "end" as const } : decision || undefined;
+		};
 	}
 
 	/** The model has been told to stop, so whatever it submits now covers only part of the review. */
@@ -79,13 +87,16 @@ export class DeadlineGuard {
 
 	private softStop(): void {
 		if (this.submitted()) return this.endRun();
-		this.asked = true;
 		this.report("soft time limit reached; asking the reviewer to submit its verified findings");
-		void this.session.steer(SOFT_STOP_MESSAGE);
+		void this.session.steer(SOFT_STOP_MESSAGE).then(() => {
+			// `submit` can be accepted while the message is being queued.
+			if (this.submitted()) this.endRun();
+			else this.asked = true;
+		});
 	}
 
 	private cutOff(): void {
-		if (this.submitted()) return;
+		if (this.submitted()) return this.endRun();
 		this.expired = true;
 		this.report("still no submit; aborting the current turn for one last request");
 		this.endRun();
@@ -93,6 +104,7 @@ export class DeadlineGuard {
 
 	/** Aborts the run. A queued soft-stop message would otherwise join the next prompt. */
 	private endRun(): void {
+		this.runEnded = true;
 		this.session.clearQueue();
 		void this.session.abort();
 	}
@@ -108,8 +120,11 @@ export class DeadlineGuard {
 		if (this.asked || this.expired) this.endRun();
 	}
 
-	/** Prompts once more for `submit` alone, with little thinking: the work is already done. */
+	/** Prompts for `submit` alone, with little thinking: the work is already done. */
 	async lastCall(): Promise<void> {
+		this.runEnded = false;
+		// A compaction is a slow request of its own, and pi's threshold leaves room for a submit.
+		this.session.setAutoCompactionEnabled(false);
 		this.session.setActiveToolsByName(["submit"]);
 		if (this.session.thinkingLevel !== "off") this.session.setThinkingLevel("low");
 		await this.session.prompt(LAST_CALL_MESSAGE);

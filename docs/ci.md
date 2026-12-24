@@ -41,7 +41,8 @@ The action's `gate` step decides whether a run should proceed:
 - **Stopped-early warning:** a review that runs long is asked to submit what it
   has verified (see [Time limits](#time-limits)). The posted review, the check
   run, `review.md` and the job summary then say that it stopped early and can be
-  incomplete. The run counts as a success, so the reaction is 🚀.
+  incomplete. The run counts as a success, so the reaction is 🚀. Earlier
+  reviews stay visible, because the new one can miss what they found.
 - **Timeout and failure notice:** when the review passes `timeout_minutes`, or
   the review or the PR checkout fails, `finalize` posts a `COMMENT` review that
   says so, with a link to the workflow run. This covers automatic runs, which
@@ -51,7 +52,7 @@ The action's `gate` step decides whether a run should proceed:
 - **Job status:** a failed or timed-out review does not fail the workflow job.
   If GitHub refuses an inline comment placement, the review is posted with every
   finding in the body, and other posting errors are retried twice.
-- **Outdated review minimization:** after a successful posted review, `finalize`
+- **Outdated review minimization:** after a posted review that finished, `finalize`
   minimizes earlier OpenROAD-review reviews and their inline comments as
   `OUTDATED` via GraphQL (matched by the hidden `<!-- openroad-review -->`
   marker, leaving the new review and human comments untouched).
@@ -65,18 +66,19 @@ part of it. The gate turns it into two times, which the CLI gets as
 | Share of `timeout_minutes` | Default | What happens |
 |---|---|---|
 | 2/3 | 30 minutes | Soft stop: the reviewer is asked to stop and submit its verified findings. The message arrives when the current model turn ends. |
-| 8/9 | 40 minutes | Last call: if nothing was submitted, the current turn is aborted. The reviewer gets one last request, with `submit` as its only tool. |
+| 8/9 | 40 minutes | Last call: if nothing was submitted, the current turn is aborted, and the reviewer is asked again with `submit` as its only tool. |
 | 1 | 45 minutes | Hard stop: the process is killed, and `finalize` posts the timeout notice. |
 
-A review that submits before the soft stop does not change. If the last call
-gets no valid result either, the run ends as a timeout.
+A review that submits before the soft stop does not change. A reviewer
+that answers the soft stop without a submit gets the last call at once. If the
+last call has no valid result after 8/9 of the time, the run ends as a timeout.
 
-The job log has one line for each model request, so a slow review shows where its
-time went:
+The job log has one line for each model request and each retry, so a slow review
+shows where its time went:
 
 ```text
 [review] turn 4: waited 31.5s, took 31.5s, tokens 0 in, 0 cached, 0 out, error: 503 high demand
-[review] turn 4: retry 1 of 8 in 5s
+[review] turn 4: retry 1 of 8 in 5s, error: 503 high demand
 [review] turn 4, attempt 2: waited 8.1s, took 12.9s, tokens 5210 in, 81400 cached, 940 out
 Stopped by SIGTERM in turn 5, after 267s without a response.
 ```

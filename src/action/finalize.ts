@@ -315,7 +315,8 @@ export async function runFinalize(opts: RunFinalizeOptions = {}): Promise<Finali
 		}
 	}
 
-	if (status === "success" && post && prNumber !== undefined && repo) {
+	// A review that stopped early can miss what an earlier one found, so it replaces nothing.
+	if (status === "success" && !result?.stopped_early && post && prNumber !== undefined && repo) {
 		if (!posted) {
 			logger.warning("Skipping minimization of earlier reviews: posted.json not found for this run");
 		} else {

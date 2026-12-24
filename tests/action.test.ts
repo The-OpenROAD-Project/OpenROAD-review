@@ -746,7 +746,7 @@ describe("finalize minimization selection and runFinalize", () => {
 			};
 
 			const { logger, warnings } = makeLogger();
-			const summary = await runFinalize({
+			const finalize = () => runFinalize({
 				env: {
 					GH_TOKEN: "tok",
 					GITHUB_API_URL: "https://api.example.test",
@@ -763,6 +763,7 @@ describe("finalize minimization selection and runFinalize", () => {
 				logger,
 				now: () => new Date("2026-12-08T10:06:00Z"),
 			});
+			const summary = await finalize();
 
 			expect(warnings).toEqual([]);
 			expect(summary.checkRunUpdated).toBe(true);
@@ -781,6 +782,15 @@ describe("finalize minimization selection and runFinalize", () => {
 			});
 			const reactCall = calls.find((c) => c.url.endsWith("/reactions"));
 			expect(reactCall?.body).toEqual({ content: "rocket" });
+
+			// An incomplete review leaves the earlier ones visible.
+			writeFileSync(join(runDir, "findings.json"), JSON.stringify({ ...makeRunResult([makeFinding("F1", "bug")], 1.5), stopped_early: true }));
+			minimized.length = 0;
+			const early = await finalize();
+			expect(early.reactionAdded).toBe("rocket");
+			expect(early.minimizedIds).toEqual([]);
+			expect(minimized).toEqual([]);
+			expect(warnings).toEqual([]);
 		} finally {
 			rmSync(home, { recursive: true, force: true });
 		}
