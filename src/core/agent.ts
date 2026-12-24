@@ -375,8 +375,9 @@ export async function runPiStage<S extends TSchema>(spec: StageSpec<S>, onEvent?
 				const pending = () => submit.result() === undefined;
 				for (let i = 0; i < NUDGES && pending() && !guard?.stoppedEarly; i++)
 					await session.prompt("You have not called `submit` yet. Call `submit` now with your final result.");
-				// More than one, because the guard can abort a last call that started before its time.
-				for (let i = 0; i < NUDGES && pending() && guard?.stoppedEarly; i++) await guard.lastCall();
+				for (let i = 0; i < NUDGES && pending() && guard?.stoppedEarly && !guard.expired; i++) await guard.lastCall();
+				// Counted separately: the guard can abort an earlier call, and the time left is for this one.
+				for (let i = 0; i < NUDGES && pending() && guard?.expired; i++) await guard.lastCall();
 				const stats = session.getSessionStats();
 				usage.input_tokens = stats.tokens.input;
 				usage.output_tokens = stats.tokens.output;

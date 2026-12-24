@@ -30,7 +30,8 @@ export type TurnEvent =
 	  }
 	/** pi asks the model to summarize a session that nears the context window. */
 	| { type: "compaction_start" }
-	| { type: "compaction"; seconds: number; tokens: TurnTokens; error?: string }
+	/** No `seconds`: pi gave up without a request. */
+	| { type: "compaction"; seconds?: number; tokens: TurnTokens; error?: string }
 	/** A request failed, and pi waits `delay_seconds` before the next attempt. No `turn`: the compaction request. */
 	| { type: "retry"; turn?: number; retry: number; max_retries: number; delay_seconds: number; error: string };
 
@@ -46,12 +47,18 @@ export class TurnLog {
 	private sentAt = 0;
 	private wait: number | undefined;
 	private streamed = tokensOf();
-	private compactedAt = 0;
+	private compactedAt: number | undefined;
+	/** An abort during a compaction: pi still announces the next turn, but never sends it. */
+	private cancelled = false;
 
 	constructor(private readonly emit: (e: TurnEvent) => void) {}
 
 	handle(event: AgentSessionEvent): void {
-		if (event.type === "turn_start") {
+		if (event.type === "agent_start") {
+			this.cancelled = false;
+		} else if (this.cancelled && (event.type === "turn_start" || event.type === "message_end")) {
+			return;
+		} else if (event.type === "turn_start") {
 			if (this.retrying) this.attempt++;
 			else {
 				this.turn++;
@@ -109,12 +116,14 @@ export class TurnLog {
 		} else if (event.type === "summarization_retry_attempt_start") {
 			this.emit({ type: "compaction_start" });
 		} else if (event.type === "compaction_end") {
+			this.cancelled = event.aborted;
 			this.emit({
 				type: "compaction",
-				seconds: seconds(performance.now() - this.compactedAt),
+				seconds: this.compactedAt === undefined ? undefined : seconds(performance.now() - this.compactedAt),
 				tokens: tokensOf(event.result?.usage),
 				error: event.errorMessage || (event.aborted ? "aborted" : undefined),
 			});
+			this.compactedAt = undefined;
 		}
 	}
 }

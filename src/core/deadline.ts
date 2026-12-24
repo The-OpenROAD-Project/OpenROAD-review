@@ -123,8 +123,6 @@ export class DeadlineGuard {
 	/** Prompts for `submit` alone, with little thinking: the work is already done. */
 	async lastCall(): Promise<void> {
 		this.runEnded = false;
-		// A compaction is a slow request of its own, and pi's threshold leaves room for a submit.
-		this.session.setAutoCompactionEnabled(false);
 		this.session.setActiveToolsByName(["submit"]);
 		if (this.session.thinkingLevel !== "off") this.session.setThinkingLevel("low");
 		await this.session.prompt(LAST_CALL_MESSAGE);

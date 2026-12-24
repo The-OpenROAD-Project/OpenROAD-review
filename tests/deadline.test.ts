@@ -29,7 +29,7 @@ beforeAll(async () => {
 	repo = await makeRepo();
 	const piDir = mkdtempSync(join(tmpdir(), "openroad-review-pi-"));
 	const rt = await ModelRuntime.create({ authPath: join(piDir, "auth.json"), modelsPath: null, refreshOnCreate: false });
-	faux = fauxProvider({ provider: "faux", models: [{ id: "scripted", reasoning: true }] });
+	faux = fauxProvider({ provider: "faux", models: [{ id: "scripted", reasoning: true }, { id: "small", contextWindow: 40_000 }] });
 	rt.registerNativeProvider(faux.provider);
 	await rt.setRuntimeApiKey("faux", "test");
 	setModelRuntime(rt);
@@ -84,7 +84,7 @@ function script(replies: Reply[]) {
 }
 
 /** Runs one stage against scripted replies. The limits are in ms from now. */
-async function runScript(replies: Reply[], limits?: { soft: number; hard: number }) {
+async function runScript(replies: Reply[], limits?: { soft: number; hard: number }, { model = "scripted", code = "code" } = {}) {
 	const { turns, onEvent } = script(replies);
 	const events: StageEvent[] = [];
 	const now = Date.now();
@@ -99,13 +99,13 @@ async function runScript(replies: Reply[], limits?: { soft: number; hard: number
 					label: "Look",
 					description: "Look at the code.",
 					parameters: Type.Object({}),
-					execute: async () => ({ content: [{ type: "text", text: "code" }], details: {} }),
+					execute: async () => ({ content: [{ type: "text", text: code }], details: {} }),
 				}),
 			],
 			output: SoloOutput,
 			outputDescription: "Submit.",
 			check: assessmentProblem,
-			model: { model: "faux/scripted", thinking: "high" },
+			model: { model: `faux/${model}`, thinking: "high" },
 			deadline: limits && { soft: now + limits.soft, hard: now + limits.hard },
 		},
 		(e) => {
@@ -217,10 +217,31 @@ describe("a model that does not answer the soft stop", () => {
 			await turn.softStop;
 			return look();
 		};
-		const { run, turns } = await runScript([lookUntilSoftStop, prose, hang, async () => submit()], { soft: 100, hard: 1000 });
-		expect(turns).toHaveLength(4);
-		expect(turns[3]!.seen).toContain(LAST_CALL);
+		for (const early of [[hang], [prose, hang]]) {
+			const { run, turns } = await runScript([lookUntilSoftStop, prose, ...early, async () => submit()], { soft: 100, hard: 1000 });
+			expect(turns).toHaveLength(3 + early.length);
+			expect(turns.at(-1)!.seen).toContain(LAST_CALL);
+			expect(run.output?.findings).toEqual([]);
+		}
+	});
+
+	test("can still submit when it loses a context compaction", async () => {
+		const summary: Reply = async () => fauxAssistantMessage("Summary of the review so far.");
+		const lookTwice = [async () => look(), async () => look()];
+		const { run, events } = await runScript([...lookTwice, hang, summary, async () => submit()], { soft: 1000, hard: 2500 }, {
+			model: "small",
+			code: "int x; ".repeat(7000),
+		});
 		expect(run.output?.findings).toEqual([]);
+		expect(run.stoppedEarly).toBe(true);
+		const log = modelEvents(events);
+		expect(log.filter((e) => e.type === "compaction").map((e) => e.error)).toEqual(["aborted", undefined]);
+		// No third turn before the last call: pi announced it, but never sent it.
+		expect(log.filter((e) => e.type === "turn").map((e) => [e.turn, e.error])).toEqual([
+			[1, undefined],
+			[2, undefined],
+			[3, undefined],
+		]);
 	});
 
 	test("still gets the last call after every reminder was used", async () => {
@@ -320,6 +341,9 @@ describe("turn log", () => {
 			{ type: "compaction_start" },
 			{ type: "compaction", tokens: { input: 10, cache_read: 20, output: 30 }, error: undefined },
 		]);
+		// pi reports a second overflow without starting another compaction.
+		send({ type: "compaction_end", aborted: false, errorMessage: "recovery failed" });
+		expect(log.at(-1)).toMatchObject({ type: "compaction", seconds: undefined, error: "recovery failed" });
 	});
 });
 

@@ -43,7 +43,7 @@ function modelLines(e: TurnEvent): string[] {
 		case "turn":
 			return [`${turnName(e)}: waited ${e.wait_seconds}s, took ${e.seconds}s, ${tokenText(e.tokens)}${errorText(e.error)}`];
 		case "compaction":
-			return [`context compaction: took ${e.seconds}s, ${tokenText(e.tokens)}${errorText(e.error)}`];
+			return [`context compaction: ${e.seconds === undefined ? "" : `took ${e.seconds}s, `}${tokenText(e.tokens)}${errorText(e.error)}`];
 		case "retry":
 			return [`${retryName(e)}: retry ${e.retry} of ${e.max_retries} in ${e.delay_seconds}s${errorText(e.error)}`];
 		default:
