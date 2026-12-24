@@ -54,7 +54,8 @@ caller's hard stop:
 - **Last call.** A model that has not submitted after two thirds of the remaining
   time loses its turn, or pi's retry delay. A new prompt offers only `submit` at
   low thinking. A model that answers the soft stop in prose gets that prompt at
-  once. The rest of the time covers that turn, a few retries, and posting.
+  once. The rest of the time covers that turn, a few retries, a context
+  compaction if the session needs one, and posting.
 - **Hard stop.** It stays with the caller, because a process that hangs cannot
   stop itself. The CLI exits 124 when nothing was submitted by the time of the
   last call or in it, like `timeout`, so the action reports both cases as a

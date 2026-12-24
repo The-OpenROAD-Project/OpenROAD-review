@@ -54,7 +54,7 @@ export class TurnLog {
 	constructor(private readonly emit: (e: TurnEvent) => void) {}
 
 	handle(event: AgentSessionEvent): void {
-		if (event.type === "agent_start") {
+		if (event.type === "agent_settled") {
 			this.cancelled = false;
 		} else if (this.cancelled && (event.type === "turn_start" || event.type === "message_end")) {
 			return;

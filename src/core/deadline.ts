@@ -46,7 +46,7 @@ export function parseDeadline(soft: string | undefined, hard: string | undefined
 	return deadline;
 }
 
-/** Two thirds of the way from the soft stop to the hard one: the rest is for one short turn, its retries, and posting. */
+/** Two thirds of the way from the soft stop to the hard one: the rest is for one short turn, its retries, a context compaction if needed, and posting. */
 export function lastCallTime({ soft, hard }: Deadline): number {
 	return soft + ((hard - soft) * 2) / 3;
 }

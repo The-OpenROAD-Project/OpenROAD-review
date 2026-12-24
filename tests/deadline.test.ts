@@ -327,6 +327,24 @@ describe("turn log", () => {
 		expect(log.at(-1)).toMatchObject({ type: "turn", error: "aborted" });
 	});
 
+	test("leaves out a turn that an abort cancelled before it was sent", () => {
+		const log: TurnEvent[] = [];
+		const turns = new TurnLog((e) => log.push(e));
+		const send = (event: object) => turns.handle(event as AgentSessionEvent);
+		const aborted = { role: "assistant", stopReason: "aborted", usage: { input: 0, cacheWrite: 0, cacheRead: 0, output: 0 } };
+		// pi compacts before a prompt, and after the abort it still starts and ends the run.
+		send({ type: "compaction_start" });
+		send({ type: "compaction_end", aborted: true });
+		send({ type: "agent_start" });
+		send({ type: "turn_start" });
+		send({ type: "message_end", message: aborted });
+		send({ type: "agent_settled" });
+		send({ type: "agent_start" });
+		send({ type: "turn_start" });
+		expect(log.map((e) => e.type)).toEqual(["compaction_start", "compaction", "request"]);
+		expect(log.at(-1)).toMatchObject({ turn: 1 });
+	});
+
 	test("records a context compaction and its retry", () => {
 		const log: TurnEvent[] = [];
 		const turns = new TurnLog((e) => log.push(e));
