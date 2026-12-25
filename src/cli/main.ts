@@ -6,7 +6,7 @@ import { parseArgs } from "node:util";
 import { runBench } from "../bench/bench.ts";
 import { compareRuns } from "../bench/compare.ts";
 import { OPENROAD_REVIEW_HOME, resolveModel } from "../core/agent.ts";
-import { parseDeadline } from "../core/deadline.ts";
+import { DeadlineExpiredError, parseDeadline } from "../core/deadline.ts";
 import { loadProfile, type Profile } from "../core/profile.ts";
 import { review, TOOL_VERSION } from "../core/review.ts";
 import { assertLocalExecAllowed } from "../core/tools.ts";
@@ -51,8 +51,8 @@ Options:
   --post               post findings as a GitHub PR COMMENT review with inline comments (PR targets only)
   --soft-deadline <t>  epoch seconds when the reviewer must stop and submit its verified findings;
                        the review then says that it stopped early (needs --deadline)
-  --deadline <t>       epoch seconds when the caller kills this process; exits 124 when the reviewer
-                       submits nothing before it (one review with --engine pi only)
+  --deadline <t>       epoch seconds when the caller kills this process; exits 124 when the deadline
+                       has passed or nothing was submitted before it (one review with --engine pi only)
   --cases <file>       benchmark cases (default bench/openroad/cases.json)
   --json               print findings.json to stdout instead of the summary
   --trace              log every tool call, thought summary, interim message, and the timing, tokens,
@@ -68,9 +68,9 @@ function log(s: string) {
 /** What `timeout` returns when it stops a command, so action.yml treats both cases as a timeout. */
 const EXIT_TIMED_OUT = 124;
 
-function die(msg: string): never {
+function die(msg: string, code = 1): never {
 	log(`error: ${msg}`);
-	process.exit(1);
+	process.exit(code);
 }
 
 async function resolveRepoPath(configured: string | undefined): Promise<string | undefined> {
@@ -199,15 +199,19 @@ async function main(argv: string[]): Promise<number> {
 		if (cfg.engine !== "pi") die("--allow-exec is only supported with --engine pi.");
 	}
 
-	const deadline = parseDeadline(values["soft-deadline"], values.deadline);
-	if (deadline && command === "bench") die("--deadline applies to one review, not to bench.");
-	if (deadline && cfg.engine !== "pi") die("--deadline is only supported with --engine pi.");
+	const hasDeadlineFlags = values["soft-deadline"] !== undefined || values.deadline !== undefined;
+	if (hasDeadlineFlags && command === "bench") die("--deadline applies to one review, not to bench.");
+	if (hasDeadlineFlags && cfg.engine !== "pi") die("--deadline is only supported with --engine pi.");
 
-	const repoPath = await resolveRepoPath(cfg.repoPath);
-	if (!repoPath) die(`no git repo found; run inside a clone, pass --repo-path, or set repo_path in ${CONFIG_PATH}`);
-	const profile = cfg.profile ? loadProfile(profileDir(cfg.profile)) : undefined;
+	const loadRepoContext = async () => {
+		const repoPath = await resolveRepoPath(cfg.repoPath);
+		if (!repoPath) die(`no git repo found; run inside a clone, pass --repo-path, or set repo_path in ${CONFIG_PATH}`);
+		const profile = cfg.profile ? loadProfile(profileDir(cfg.profile)) : undefined;
+		return { repoPath, profile };
+	};
 
 	if (command === "bench") {
+		const { repoPath, profile } = await loadRepoContext();
 		const casesPath = values.cases ?? join(REPO_ROOT, "bench", "openroad", "cases.json");
 		const { dir, results } = await runBench({
 			casesPath,
@@ -245,6 +249,9 @@ async function main(argv: string[]): Promise<number> {
 	if (values["expect-head"] !== undefined && (!expectHead || !/^[0-9a-f]{40}$/i.test(expectHead))) {
 		die(`--expect-head must be a 40-character commit SHA, got ${JSON.stringify(values["expect-head"])}`);
 	}
+
+	const deadline = parseDeadline(values["soft-deadline"], values.deadline);
+	const { repoPath, profile } = await loadRepoContext();
 
 	log(`Resolving ${spec.kind}…`);
 	const detected = profile ? { repo: profile.repo, remoteUrl: profile.remoteUrl } : await detectRepoFromGit(repoPath);
@@ -359,6 +366,6 @@ main(process.argv.slice(2)).then(
 	},
 	(err) => {
 		finished = true;
-		die(err instanceof Error ? err.message : String(err));
+		die(err instanceof Error ? err.message : String(err), err instanceof DeadlineExpiredError ? EXIT_TIMED_OUT : 1);
 	},
 );

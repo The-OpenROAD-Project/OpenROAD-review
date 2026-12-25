@@ -914,6 +914,37 @@ describe("finalize minimization selection and runFinalize", () => {
 		expect((await finalizeAutoRun({ ...hung, DEADLINE: "1001" })).calls).toEqual([]);
 	});
 
+	test("runFinalize applies the same millisecond deadline boundary and keeps real checkout failures as failures", async () => {
+		const runAt = async (nowMs: number, env: Record<string, string>) => {
+			const calls: RecordedRequest[] = [];
+			const { logger } = makeLogger();
+			await runFinalize({
+				env: { ...autoRunEnv, DEADLINE: "1000", REVIEW_OUTCOME: "skipped", REVIEW_TIMED_OUT: "", ...env },
+				fetchFn: async (url, init) => {
+					calls.push({ method: init?.method ?? "GET", url, body: JSON.parse(String(init?.body)) });
+					return jsonResponse({ id: 1 });
+				},
+				logger,
+				now: () => new Date(nowMs),
+			});
+			return calls;
+		};
+		// Cancelled checkout: before deadline (above, 1s left, inside last second) is cancelled (no notice);
+		// at zero and past deadline is timed_out.
+		for (const nowMs of [940_000, 999_000, 999_500, 999_999]) {
+			expect(await runAt(nowMs, { CHECKOUT_OUTCOME: "cancelled" })).toEqual([]);
+		}
+		for (const nowMs of [1_000_000, 1_000_001, 1_005_000]) {
+			const calls = await runAt(nowMs, { CHECKOUT_OUTCOME: "cancelled" });
+			expect((calls[0]!.body as { body: string }).body).toContain("Review timed out");
+		}
+		// Real checkout failure with time left (and even at/after deadline) stays a failure, not a timeout.
+		for (const nowMs of [940_000, 999_000, 999_500, 1_000_000, 1_005_000]) {
+			const calls = await runAt(nowMs, { CHECKOUT_OUTCOME: "failure" });
+			expect((calls[0]!.body as { body: string }).body).toContain("Review did not complete");
+		}
+	});
+
 	test("runFinalize posts a failure notice when the review or the checkout fails", async () => {
 		const failures: Record<string, string>[] = [
 			{ REVIEW_TIMED_OUT: "" },

@@ -244,7 +244,7 @@ export async function runFinalize(opts: RunFinalizeOptions = {}): Promise<Finali
 		reviewOutcome: env.REVIEW_OUTCOME ?? "",
 		reviewTimedOut: env.REVIEW_TIMED_OUT === "true",
 		checkoutOutcome: env.CHECKOUT_OUTCOME ?? "",
-		pastDeadline: deadline !== undefined && now().getTime() / 1000 >= deadline,
+		pastDeadline: deadline !== undefined && now().getTime() >= deadline * 1000,
 	});
 	// Same test as the review step in action.yml, so both agree on a dry run.
 	const post = env.INPUT_POST === "true";

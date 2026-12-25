@@ -57,9 +57,9 @@ caller's hard stop:
   once. The rest of the time covers that turn, a few retries, a context
   compaction if the session needs one, and posting.
 - **Hard stop.** It stays with the caller, because a process that hangs cannot
-  stop itself. The CLI exits 124 when nothing was submitted by the time of the
-  last call or in it, like `timeout`, so the action reports both cases as a
-  timeout.
+  stop itself. The CLI exits 124 when the deadline has already passed at
+  startup or when nothing was submitted by the time of the last call or in it,
+  like `timeout`, so the action reports every case as a timeout.
 
 A submit made after the model was told to stop sets `stopped_early` in the
 result. Every rendering shows it, because an empty list from an unfinished review

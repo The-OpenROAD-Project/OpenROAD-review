@@ -31,6 +31,14 @@ const SUBMIT_VERIFIED = [
 export const SOFT_STOP_MESSAGE = `Your time is up. Stop investigating and do not call any other tool. ${SUBMIT_VERIFIED}`;
 export const LAST_CALL_MESSAGE = `The investigation has ended and \`submit\` is the only tool left. ${SUBMIT_VERIFIED}`;
 
+/** Thrown when `--deadline` is already at or before `now`. */
+export class DeadlineExpiredError extends Error {
+	constructor(hard: string) {
+		super(`--deadline ${hard} has already passed`);
+		this.name = "DeadlineExpiredError";
+	}
+}
+
 /** Reads `--soft-deadline` and `--deadline` (epoch seconds). They work only as a pair. */
 export function parseDeadline(soft: string | undefined, hard: string | undefined, now = Date.now()): Deadline | undefined {
 	if (soft === undefined && hard === undefined) return undefined;
@@ -41,7 +49,7 @@ export function parseDeadline(soft: string | undefined, hard: string | undefined
 	};
 	const deadline = { soft: epochMs("--soft-deadline", soft), hard: epochMs("--deadline", hard) };
 	if (deadline.soft >= deadline.hard) throw new Error("--soft-deadline must be before --deadline");
-	if (deadline.hard <= now) throw new Error(`--deadline ${hard} has already passed`);
+	if (deadline.hard <= now) throw new DeadlineExpiredError(hard);
 	if (deadline.hard - now > MAX_DEADLINE_MS) throw new Error(`--deadline ${hard} is more than 24 hours away. Give it in epoch seconds`);
 	return deadline;
 }

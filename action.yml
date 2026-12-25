@@ -226,14 +226,17 @@ runs:
           echo "::warning::review did not finish within the ${INPUT_TIMEOUT_MINUTES}-minute limit"
           exit 1
         }
-        remaining=$((DEADLINE - $(date +%s)))
-        if [ "${remaining}" -le 0 ]; then report_timeout; fi
+        deadline_ms=$((DEADLINE * 1000))
+        now_ms="$(date +%s%3N)"
+        remaining_ms=$((deadline_ms - now_ms))
+        if [ "${remaining_ms}" -le 0 ]; then report_timeout; fi
+        printf -v remaining '%d.%03ds' "$((remaining_ms / 1000))" "$((remaining_ms % 1000))"
         status=0
-        timeout --kill-after=30s "${remaining}s" bun "${ACTION_PATH}/src/cli/main.ts" "${args[@]}" || status=$?
+        timeout --kill-after=30s "${remaining}" bun "${ACTION_PATH}/src/cli/main.ts" "${args[@]}" || status=$?
         # 124: stopped at the limit, or the reviewer submitted nothing before it.
         # A review that ignores the stop signal is killed later with 137, which an
         # out-of-memory kill also returns.
-        if [ "${status}" -eq 124 ] || { [ "${status}" -eq 137 ] && [ "$(date +%s)" -ge "${DEADLINE}" ]; }; then
+        if [ "${status}" -eq 124 ] || { [ "${status}" -eq 137 ] && [ "$(date +%s%3N)" -ge "${deadline_ms}" ]; }; then
           report_timeout
         fi
         exit "${status}"
