@@ -70,32 +70,78 @@ describe.skipIf(process.platform !== "linux")("review step script", () => {
 		rmSync(dir, { recursive: true, force: true });
 	});
 
+	const VALID_HEAD_SHA = "c".repeat(40);
+
 	/** Runs the step with `reviewer` (a shell script) in place of the CLI. */
-	async function runStep(reviewer: string, secondsLeft: number) {
-		const bin = join(dir, "bin");
+	async function execStep(
+		reviewer: string,
+		secondsLeft: number,
+		opts: {
+			nowMs?: number | number[];
+			deadlineSec?: number;
+			softDeadlineSec?: number;
+			actionPath?: string;
+		} = {},
+	) {
+		const runDir = mkdtempSync(join(dir, "run-"));
+		const bin = join(runDir, "bin");
 		mkdirSync(bin);
 		writeFileSync(join(bin, "bun"), `#!/bin/bash\n${reviewer}\n`);
 		chmodSync(join(bin, "bun"), 0o755);
-		const output = join(dir, "output");
+
+		// Record the exact duration passed to GNU timeout while still running the real binary.
+		const timeoutArgFile = join(runDir, "timeout-arg");
+		writeFileSync(
+			join(bin, "timeout"),
+			`#!/bin/bash\nfor arg in "$@"; do\n  case "$arg" in\n    -*) ;;\n    *) echo "$arg" > '${timeoutArgFile}'; break ;;\n  esac\ndone\nexec /usr/bin/timeout "$@"\n`,
+		);
+		chmodSync(join(bin, "timeout"), 0o755);
+
+		if (opts.nowMs !== undefined) {
+			const stamps = Array.isArray(opts.nowMs) ? opts.nowMs : [opts.nowMs];
+			const counterFile = join(runDir, "date-idx");
+			writeFileSync(counterFile, "0");
+			const cases = stamps
+				.map((ms, idx) => `  ${idx}) ms=${ms}; sec=${Math.floor(ms / 1000)} ;;`)
+				.join("\n");
+			const last = stamps.at(-1)!;
+			writeFileSync(
+				join(bin, "date"),
+				`#!/bin/bash\nidx=$(cat '${counterFile}')\necho $((idx + 1)) > '${counterFile}'\ncase "$idx" in\n${cases}\n  *) ms=${last}; sec=${Math.floor(last / 1000)} ;;\nesac\ncase "$1" in\n  +%s) echo "$sec" ;;\n  +%s%3N) echo "$ms" ;;\n  *) exec /bin/date "$@" ;;\nesac\n`,
+			);
+			chmodSync(join(bin, "date"), 0o755);
+		}
+		const output = join(runDir, "output");
 		writeFileSync(output, "");
 		const proc = Bun.spawn(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", reviewStep.run!], {
 			env: {
 				...Object.fromEntries(Object.keys(reviewStep.env!).map((name) => [name, ""])),
 				PATH: `${bin}:${process.env.PATH}`,
-				GITHUB_WORKSPACE: dir,
+				GITHUB_WORKSPACE: runDir,
 				GITHUB_OUTPUT: output,
-				HEAD_SHA: "cafe",
-				SOFT_DEADLINE: "1111",
-				DEADLINE: String(Math.floor(Date.now() / 1000) + secondsLeft),
+				ACTION_PATH: opts.actionPath ?? "",
+				PR_NUMBER: "1",
+				HEAD_SHA: VALID_HEAD_SHA,
+				SOFT_DEADLINE: String(opts.softDeadlineSec ?? 1111),
+				DEADLINE: String(opts.deadlineSec ?? Math.floor(Date.now() / 1000) + secondsLeft),
 			},
 			stdout: "ignore",
-			stderr: "ignore",
+			stderr: "pipe",
 		});
+		const stderr = await new Response(proc.stderr).text();
 		const code = await proc.exited;
 		const outputs = readFileSync(output, "utf8");
 		// The caller uploads the transcript from here, also after a hard stop.
 		expect(outputs).toMatch(/^review_dir=.+$/m);
-		return { code, timedOut: outputs.includes("timed_out=true") };
+		const timeoutDuration = (await Bun.file(timeoutArgFile).exists())
+			? readFileSync(timeoutArgFile, "utf8").trim()
+			: undefined;
+		return { code, timedOut: outputs.includes("timed_out=true"), stderr, timeoutDuration };
+	}
+
+	async function runStep(reviewer: string, secondsLeft: number) {
+		const { code, timedOut } = await execStep(reviewer, secondsLeft);
+		return { code, timedOut };
 	}
 
 	test("stops a review at the deadline and reports the timeout", async () => {
@@ -122,5 +168,117 @@ describe.skipIf(process.platform !== "linux")("review step script", () => {
 
 	test("does not report a failed or killed review as a timeout", async () => {
 		expect(await runStep("kill -KILL $$", 60)).toEqual({ code: 137, timedOut: false });
+		expect(await runStep("exit 1", 60)).toEqual({ code: 1, timedOut: false });
+	});
+
+	describe("deadline boundary", () => {
+		const deadlineSec = 1_700_000_000;
+		const softDeadlineSec = deadlineSec - 100;
+		const deadlineMs = deadlineSec * 1000;
+		const repoRoot = join(import.meta.dir, "..");
+
+		test("above the limit: passes exact duration and preserves failures", async () => {
+			const ok = await execStep("exit 0", 0, { nowMs: deadlineMs - 60_000, deadlineSec, softDeadlineSec });
+			expect({ code: ok.code, timedOut: ok.timedOut, timeoutDuration: ok.timeoutDuration }).toEqual({
+				code: 0,
+				timedOut: false,
+				timeoutDuration: "60.000s",
+			});
+			const fail = await execStep("exit 1", 0, { nowMs: deadlineMs - 60_000, deadlineSec, softDeadlineSec });
+			expect({ code: fail.code, timedOut: fail.timedOut, timeoutDuration: fail.timeoutDuration }).toEqual({
+				code: 1,
+				timedOut: false,
+				timeoutDuration: "60.000s",
+			});
+		});
+
+		test("exactly 1s before the deadline: passes 1.000s and preserves failures before it", async () => {
+			const ok = await execStep("exit 0", 0, { nowMs: deadlineMs - 1_000, deadlineSec, softDeadlineSec });
+			expect({ code: ok.code, timedOut: ok.timedOut, timeoutDuration: ok.timeoutDuration }).toEqual({
+				code: 0,
+				timedOut: false,
+				timeoutDuration: "1.000s",
+			});
+			const fail = await execStep("exit 1", 0, { nowMs: deadlineMs - 1_000, deadlineSec, softDeadlineSec });
+			expect({ code: fail.code, timedOut: fail.timedOut, timeoutDuration: fail.timeoutDuration }).toEqual({
+				code: 1,
+				timedOut: false,
+				timeoutDuration: "1.000s",
+			});
+		});
+
+		test.each([
+			[100, "0.100s"],
+			[1, "0.001s"],
+		])("inside the last second (%dms left): enforces exact %s timeout", async (leftMs, expectedDuration) => {
+			const res = await execStep("exec sleep 5", 0, { nowMs: deadlineMs - leftMs, deadlineSec, softDeadlineSec });
+			expect({ code: res.code, timedOut: res.timedOut, timeoutDuration: res.timeoutDuration }).toEqual({
+				code: 1,
+				timedOut: true,
+				timeoutDuration: expectedDuration,
+			});
+		});
+
+		test("real CLI crossing DEADLINE during startup exits 124 and reports timeout", async () => {
+			// Give timeout ample headroom (5.000s) while real wall time is past deadlineSec so Bun reaches parseDeadline first.
+			const cliExit = await execStep(`exec "${process.execPath}" "$@"`, 0, {
+				nowMs: deadlineMs - 5_000,
+				deadlineSec,
+				softDeadlineSec,
+				actionPath: repoRoot,
+			});
+			expect({ code: cliExit.code, timedOut: cliExit.timedOut, timeoutDuration: cliExit.timeoutDuration }).toEqual({
+				code: 1,
+				timedOut: true,
+				timeoutDuration: "5.000s",
+			});
+			expect(cliExit.stderr).toContain("already passed");
+
+			// Inside the last second (100ms left), either timeout 0.100s or parseDeadline may fire first; both report timeout.
+			const subSecond = await execStep(`exec "${process.execPath}" "$@"`, 0, {
+				nowMs: deadlineMs - 100,
+				deadlineSec,
+				softDeadlineSec,
+				actionPath: repoRoot,
+			});
+			expect({ code: subSecond.code, timedOut: subSecond.timedOut, timeoutDuration: subSecond.timeoutDuration }).toEqual({
+				code: 1,
+				timedOut: true,
+				timeoutDuration: "0.100s",
+			});
+		});
+
+		test("inside the last second: fast non-timeout failure stays a failure, post-deadline kill is timeout", async () => {
+			const fail = await execStep("exit 1", 0, { nowMs: deadlineMs - 500, deadlineSec, softDeadlineSec });
+			expect({ code: fail.code, timedOut: fail.timedOut, timeoutDuration: fail.timeoutDuration }).toEqual({
+				code: 1,
+				timedOut: false,
+				timeoutDuration: "0.500s",
+			});
+			const oom = await execStep("kill -KILL $$", 0, { nowMs: deadlineMs - 500, deadlineSec, softDeadlineSec });
+			expect({ code: oom.code, timedOut: oom.timedOut }).toEqual({ code: 137, timedOut: false });
+			// A SIGKILL observed at or after deadline_ms is treated as timeout's kill-after.
+			const killedAtDeadline = await execStep("kill -KILL $$", 0, {
+				nowMs: [deadlineMs - 500, deadlineMs],
+				deadlineSec,
+				softDeadlineSec,
+			});
+			expect({ code: killedAtDeadline.code, timedOut: killedAtDeadline.timedOut }).toEqual({ code: 1, timedOut: true });
+		});
+
+		test.each([
+			["at zero", deadlineMs],
+			["1ms past the deadline", deadlineMs + 1],
+			["well past the deadline", deadlineMs + 5_000],
+		])("%s: reports timeout without starting bun", async (_label, nowMs) => {
+			const marker = join(dir, "ran");
+			const res = await execStep(`touch '${marker}'; exit 0`, 0, { nowMs, deadlineSec, softDeadlineSec });
+			expect({ code: res.code, timedOut: res.timedOut, timeoutDuration: res.timeoutDuration }).toEqual({
+				code: 1,
+				timedOut: true,
+				timeoutDuration: undefined,
+			});
+			expect(await Bun.file(marker).exists()).toBe(false);
+		});
 	});
 });

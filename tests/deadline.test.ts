@@ -10,7 +10,7 @@ import { formatCheckRunSummary, formatCheckRunTitle } from "../src/action/finali
 import { renderMarkdown, renderSummary } from "../src/cli/render.ts";
 import { stepSummary } from "../src/cli/trace.ts";
 import { runPiStage, type StageEvent, setModelRuntime } from "../src/core/agent.ts";
-import { LAST_CALL_MESSAGE, lastCallTime, parseDeadline, SOFT_STOP_MESSAGE } from "../src/core/deadline.ts";
+import { DeadlineExpiredError, LAST_CALL_MESSAGE, lastCallTime, parseDeadline, SOFT_STOP_MESSAGE } from "../src/core/deadline.ts";
 import { assessmentProblem, review } from "../src/core/review.ts";
 import { type RunResult, SoloOutput, STOPPED_EARLY_NO_FINDINGS, STOPPED_EARLY_NOTICE } from "../src/core/schema.ts";
 import { type TurnEvent, TurnLog } from "../src/core/turn-log.ts";
@@ -377,6 +377,21 @@ describe("limits", () => {
 		expect(parseDeadline("1800000040", "1800000060", now)).toEqual({ soft: now + 40_000, hard: now + 60_000 });
 	});
 
+	test("boundary around hard deadline matches millisecond comparison", () => {
+		const hard = "1800000000";
+		const soft = "1799999990";
+		const expected = { soft: 1_799_999_990_000, hard: 1_800_000_000_000 };
+		// Clearly above, exactly 1s before, and inside the last second all parse.
+		expect(parseDeadline(soft, hard, now - 60_000)).toEqual(expected);
+		expect(parseDeadline(soft, hard, now - 1_000)).toEqual(expected);
+		expect(parseDeadline(soft, hard, now - 500)).toEqual(expected);
+		expect(parseDeadline(soft, hard, now - 1)).toEqual(expected);
+		// Zero remaining and past the deadline are rejected as already passed.
+		expect(() => parseDeadline(soft, hard, now)).toThrow(DeadlineExpiredError);
+		expect(() => parseDeadline(soft, hard, now + 1)).toThrow(DeadlineExpiredError);
+		expect(() => parseDeadline(soft, hard, now + 5_000)).toThrow(DeadlineExpiredError);
+	});
+
 	test.each([
 		["1800000040", undefined, "must be given together"],
 		[undefined, "1800000060", "must be given together"],
@@ -512,10 +527,31 @@ describe("command line", () => {
 		expect(await proc.exited).toBe(124);
 	}, 30_000);
 
+	test("exits 124 when the deadline has already passed before the review starts", async () => {
+		const pastHard = String(Math.floor(Date.now() / 1000) - 1);
+		const pastSoft = String(Math.floor(Date.now() / 1000) - 10);
+		const { proc } = startReview("--soft-deadline", pastSoft, "--deadline", pastHard);
+		const log = await new Response(proc.stderr).text();
+		expect(log).toContain("already passed");
+		expect(await proc.exited).toBe(124);
+	});
+
 	test("refuses a deadline that it would ignore", async () => {
 		const limits = ["--soft-deadline", inSeconds(300), "--deadline", inSeconds(600)];
 		const refusal = async (...args: string[]) => new Response(spawn(...args, ...limits).proc.stderr).text();
 		expect(await refusal("1", "--engine", "agy")).toContain("only supported with --engine pi");
 		expect(await refusal("bench")).toContain("not to bench");
+		// Unsupported modes and invalid targets/flags still exit 1 even if the deadline is already in the past.
+		const pastLimits = ["--soft-deadline", "1700000000", "--deadline", "1700000100"];
+		for (const args of [
+			["1", "--engine", "agy"],
+			["bench"],
+			["bogus"],
+			["--range", "broken"],
+			["--commit", "HEAD", "--post"],
+			["1", "--expect-head", "cafe"],
+		]) {
+			expect(await spawn(...args, ...pastLimits).proc.exited).toBe(1);
+		}
 	});
 });
