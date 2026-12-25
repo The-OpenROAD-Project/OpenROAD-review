@@ -41,6 +41,38 @@ PRs; it is hard-blocked whenever `CI` or `GITHUB_ACTIONS` is set, and the prompt
 instructs the reviewer to avoid slow full builds/tests unless static reading
 cannot settle a question.
 
+## Two time limits
+
+A review exists only once the model calls `submit`, so killing a long run loses
+every finding it had verified. Most slow reviews wait for the model provider, not
+for a large change. So `src/core/deadline.ts` makes the session submit before the
+caller's hard stop:
+
+- **Soft stop.** A steering message asks for the verified findings. pi delivers
+  it before the next model request, never during one, and single turns in CI have
+  taken more than five minutes.
+- **Last call.** A model that has not submitted after two thirds of the remaining
+  time loses its turn, or pi's retry delay. A new prompt offers only `submit` at
+  low thinking. A model that answers the soft stop in prose gets that prompt at
+  once. The rest of the time covers that turn, a few retries, a context
+  compaction if the session needs one, and posting.
+- **Hard stop.** It stays with the caller, because a process that hangs cannot
+  stop itself. The CLI exits 124 when nothing was submitted by the time of the
+  last call or in it, like `timeout`, so the action reports both cases as a
+  timeout.
+
+A submit made after the model was told to stop sets `stopped_early` in the
+result. Every rendering shows it, because an empty list from an unfinished review
+is not a clean result, and `submit` refuses an `auto-merge` verdict. An accepted
+`submit` wins over a soft stop that the model has not seen yet.
+
+Without the two flags there are no limits, so local runs and benchmarks do not
+change. The agy engine refuses them.
+
+The turn log (`src/core/turn-log.ts`) and the saved transcript come from pi's
+session events. pi's own message list drops a failed request when it retries, and
+old messages when it compacts the session.
+
 ## Untrusted text and trusted base docs
 
 - PR titles, bodies, and commit messages are wrapped in `<untrusted_pr_text>`

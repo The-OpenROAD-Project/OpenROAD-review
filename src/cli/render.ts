@@ -1,5 +1,13 @@
 /** RunResult → review.md and concise terminal summary. */
-import { type Finding, formatMergeAssessment, type HygieneItem, type Location, type RunResult } from "../core/schema.ts";
+import {
+	type Finding,
+	formatMergeAssessment,
+	type HygieneItem,
+	type Location,
+	type RunResult,
+	STOPPED_EARLY_NO_FINDINGS,
+	STOPPED_EARLY_NOTICE,
+} from "../core/schema.ts";
 
 function where(loc: Location): string {
 	const range = loc.end_line && loc.end_line !== loc.line ? `${loc.line}-${loc.end_line}` : `${loc.line}`;
@@ -87,6 +95,8 @@ export function renderMarkdown(r: RunResult): string {
 		);
 	}
 
+	if (r.stopped_early) out.push(`> **Stopped early:** ${STOPPED_EARLY_NOTICE}`, "");
+
 	out.push(
 		"## Merge assessment",
 		"",
@@ -95,8 +105,9 @@ export function renderMarkdown(r: RunResult): string {
 		}),
 		"",
 	);
+	const noFindings = r.stopped_early ? STOPPED_EARLY_NO_FINDINGS : "No correctness findings.";
 	out.push("## Findings", "");
-	if (bugs.length === 0 && questions.length === 0) out.push("No correctness findings.", "");
+	if (bugs.length === 0 && questions.length === 0) out.push(noFindings, "");
 	for (const f of bugs) out.push(renderFinding(f));
 	if (questions.length) {
 		out.push("### Questions for the author", "");
@@ -110,7 +121,7 @@ export function renderMarkdown(r: RunResult): string {
 			? `${bugs.length} bug(s) to confirm before approval${questions.length ? `, plus ${questions.length} question(s)` : ""}.`
 			: questions.length > 0
 				? `No proven bugs; ${questions.length} question(s) to put to the author.`
-				: "No correctness findings.";
+				: noFindings;
 	out.push(`${verdict}${flagged.length ? ` ${flagged.length} hygiene item(s) flagged.` : ""}`, "");
 	return out.join("\n");
 }
@@ -123,6 +134,7 @@ export function renderSummary(r: RunResult, reviewPath: string): string {
 		`Merge assessment: ${a ? `${a.verdict} (risk ${a.risk})` : "none (review incomplete)"}.`,
 		`${r.findings.filter((f) => f.kind === "bug").length} bug(s), ${r.findings.filter((f) => f.kind === "question").length} question(s), ${r.hygiene.filter((h) => h.status === "flag").length} hygiene flag(s). $${r.totals.cost_usd.toFixed(2)}, ${r.totals.seconds}s.`,
 	];
+	if (r.stopped_early) lines.push(`Stopped early: ${STOPPED_EARLY_NOTICE}`);
 	for (const f of r.findings) lines.push(`  ${f.id} ${f.kind} [${f.severity}] ${where(f.locations[0]!)}: ${f.title}`);
 	lines.push("", `Draft: ${reviewPath}`);
 	return lines.join("\n");

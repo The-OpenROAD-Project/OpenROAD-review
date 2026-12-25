@@ -34,10 +34,15 @@ The action's `gate` step decides whether a run should proceed:
   `"OpenROAD Review"` check run on the PR head commit, and `finalize` completes
   it with conclusion `neutral` (never failing the PR). The title reports finding
   counts (for example `"2 bugs, 1 question"`, `"No correctness findings"`,
-  `"Review timed out"`, or `"Review did not complete"`), and the summary lists
+  `"Stopped early: 1 bug"`, `"Review timed out"`, or `"Review did not complete"`), and the summary lists
   counts, model, cost, and a link to the posted review. Automatic
   `pull_request_target` runs skip it: their Actions job already shows on the PR
   head commit, so it would be a duplicate.
+- **Stopped-early warning:** a review that runs long is asked to submit what it
+  has verified (see [Time limits](#time-limits)). The posted review, the check
+  run, `review.md` and the job summary then say that it stopped early and can be
+  incomplete. The run counts as a success, so the reaction is 🚀. Earlier
+  reviews stay visible, because the new one can miss what they found.
 - **Timeout and failure notice:** when the review passes `timeout_minutes`, or
   the review or the PR checkout fails, `finalize` posts a `COMMENT` review that
   says so, with a link to the workflow run. This covers automatic runs, which
@@ -47,10 +52,41 @@ The action's `gate` step decides whether a run should proceed:
 - **Job status:** a failed or timed-out review does not fail the workflow job.
   If GitHub refuses an inline comment placement, the review is posted with every
   finding in the body, and other posting errors are retried twice.
-- **Outdated review minimization:** after a successful posted review, `finalize`
+- **Outdated review minimization:** after a posted review that finished, `finalize`
   minimizes earlier OpenROAD-review reviews and their inline comments as
   `OUTDATED` via GraphQL (matched by the hidden `<!-- openroad-review -->`
   marker, leaving the new review and human comments untouched).
+
+## Time limits
+
+`timeout_minutes` starts when the action's gate starts, so the PR checkout uses
+part of it. The gate turns it into two times, which the CLI gets as
+`--soft-deadline` and `--deadline`:
+
+| Share of `timeout_minutes` | Default | What happens |
+|---|---|---|
+| 2/3 | 30 minutes | Soft stop: the reviewer is asked to stop and submit its verified findings. The message arrives when the current model turn ends. |
+| 8/9 | 40 minutes | Last call: if nothing was submitted, the current turn is aborted, and the reviewer is asked again with `submit` as its only tool. |
+| 1 | 45 minutes | Hard stop: the process is killed, and `finalize` posts the timeout notice. |
+
+A review that submits before the soft stop does not change. A reviewer
+that answers the soft stop without a submit gets the last call at once. If the
+last call has no valid result after 8/9 of the time, the run ends as a timeout.
+
+The job log has one line for each model request and each retry, so a slow review
+shows where its time went:
+
+```text
+[review] turn 4: waited 31.5s, took 31.5s, tokens 0 in, 0 cached, 0 out, error: 503 high demand
+[review] turn 4: retry 1 of 8 in 5s, error: 503 high demand
+[review] turn 4, attempt 2: waited 8.1s, took 12.9s, tokens 5210 in, 81400 cached, 940 out
+Stopped by SIGTERM in turn 5, after 267s without a response.
+```
+
+`waited` is the time to the first output, and the last line appears only when the
+process is stopped. The CLI saves `transcripts/review.json` after every message,
+so a stopped review leaves its transcript in `review_dir`. The reusable workflow
+uploads it. A direct caller needs an upload step with `if: always()`.
 
 ## Composite action inputs and outputs
 
@@ -66,14 +102,15 @@ The action's `gate` step decides whether a run should proceed:
 | `service_tier` | `priority` | `standard` or `priority`, for `google/*` models only. Google serves priority requests before standard ones, at 1.8 times the standard price per token for Gemini 4 Neon. Priority requests can still fail when the model is overloaded. Set `standard` for a Google model without a priority tier. The job log and summary show the tier that Google used for each model call. |
 | `profile` | empty | Optional profile overlay; empty means in-repo docs and skills only. |
 | `post` | `"true"` | `"false"` runs a dry run that only writes `review.md` and `findings.json`. |
-| `timeout_minutes` | `"25"` | Minutes from the start of the action until it stops the review and posts a timeout notice. The PR checkout counts, but only the job's `timeout-minutes` can stop a checkout that hangs. Set that job limit at least 5 higher, plus the time of any earlier steps. With `app_id`, keep the job limit at 55 or below, because the App token expires after one hour. |
+| `timeout_minutes` | `"45"` | Minutes from the start of the action until it stops the review and posts a timeout notice. The reviewer is asked to submit after two thirds of it (see [Time limits](#time-limits)). The PR checkout counts, but only the job's `timeout-minutes` can stop a checkout that hangs. Set that job limit at least 5 higher, plus the time of any earlier steps. With `app_id`, keep the job limit at 55 or below, because the App token expires after one hour. |
 | `github_token` | `github.token` | Fallback token when `app_id` is empty. Needs `contents: read`, `pull-requests: write`, `checks: write`, `issues: write`. |
 | `gemini_api_key` / `anthropic_api_key` / `openai_api_key` | empty | API key for the chosen model provider. |
 
 Outputs:
 - `ran`: `"true"` or `"false"`, whether the gate ran the review.
 - `review_dir`: directory holding run outputs (`review.md`, `findings.json`,
-  and `posted.json` when posted).
+  `transcripts/`, and `posted.json` when posted). A stopped review has only
+  `transcripts/`.
 
 ## Caller examples
 
@@ -105,7 +142,7 @@ jobs:
       group: openroad-review-${{ github.repository }}-${{ github.event.pull_request.number || github.event.issue.number }}
       cancel-in-progress: true
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 55
     steps:
       - uses: The-OpenROAD-Project/OpenROAD-review@v1
         with:
@@ -153,7 +190,7 @@ jobs:
       group: openroad-review-${{ github.repository }}-${{ github.event.issue.number }}
       cancel-in-progress: true
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 55
     steps:
       - uses: The-OpenROAD-Project/OpenROAD-review@v1
         with:
@@ -178,8 +215,8 @@ not a draft) and `/review` `issue_comment` events, per-PR concurrency, and
 artifact upload for `review.md`, `findings.json` and the per-stage
 `transcripts/*.json` (every message, thought summary, tool call and tool
 result). The action runs the CLI with `--trace`, so the job log shows each tool
-call with its arguments and the model's thought summaries as they happen, and
-the job summary gets a per-stage table of time, tool calls, tokens and cost.
+call with its arguments, the model's thought summaries, and the timing, tokens,
+retries and errors of each model turn as they happen, and the job summary gets a per-stage table of time, tool calls, tokens and cost.
 Model output in the log has workflow commands (`::cmd::`, `##[cmd]`)
 neutralised, since it is shaped by untrusted PR content. Calling it at `@v1` keeps
 workflow-level changes in one place across repositories. It declares
@@ -217,7 +254,7 @@ comments.
 
 Inputs: `pr_number` (optional string override), `auto_review` (default `true`),
 `app_id`, `model`, `thinking`, `service_tier`, `profile`, `post`, `runs_on`
-(default `ubuntu-latest`). Each review may take 30 minutes. The workflow runs the action
+(default `ubuntu-latest`). Each review may take 45 minutes, in a 55-minute job. The workflow runs the action
 from its own commit, so the ref you call it at is the version you get. Secrets:
 `GEMINI_API_KEY`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`,
 `OPENROAD_REVIEW_APP_PRIVATE_KEY` (or `secrets: inherit` within the same

@@ -72,9 +72,10 @@ jobs:
       group: openroad-review-${{ github.repository }}-${{ inputs.pr_number || github.event.pull_request.number || github.event.issue.number }}
       cancel-in-progress: true
     runs-on: ${{ inputs.runs_on }}
-    # At least 5 above the timeout_minutes passed below, so the action can report
-    # a timed-out review on the pull request before GitHub kills the job.
-    timeout-minutes: 35
+    # At least 5 above the action's default timeout_minutes, so it can report a
+    # timed-out review on the pull request before GitHub kills the job. At most
+    # 55, because the App token that posts the notice expires after one hour.
+    timeout-minutes: 55
     steps:
       # Run the action from the same commit as this workflow file, so callers
       # pinned to a tag or SHA get a matching action. Fetch anonymously because
@@ -106,7 +107,6 @@ jobs:
           service_tier: ${{ inputs.service_tier }}
           profile: ${{ inputs.profile }}
           post: ${{ inputs.post }}
-          timeout_minutes: "30"
           gemini_api_key: ${{ secrets.GEMINI_API_KEY }}
           anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
           openai_api_key: ${{ secrets.OPENAI_API_KEY }}

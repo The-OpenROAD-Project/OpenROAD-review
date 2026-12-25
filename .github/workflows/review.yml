@@ -16,7 +16,7 @@ jobs:
       group: openroad-review-${{ github.event.issue.number }}
       cancel-in-progress: true
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 55
     steps:
       # The action itself comes from the default branch, never from the PR.
       - name: Check out OpenROAD-review

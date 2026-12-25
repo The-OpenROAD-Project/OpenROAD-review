@@ -160,6 +160,11 @@ export const RunResult = Type.Object({
 	discovered_skills: Type.Array(Type.String()),
 	started_at: Type.String(),
 	finished_at: Type.String(),
+	stopped_early: Type.Optional(
+		Type.Boolean({
+			description: "The reviewer was told to stop before it had finished, so the findings can be incomplete. Absent when it finished.",
+		}),
+	),
 	target: Target,
 	/** Absent when the review stage did not submit a result. */
 	merge_assessment: Type.Optional(MergeAssessment),
@@ -174,6 +179,12 @@ export const RunResult = Type.Object({
 	}),
 });
 export type RunResult = Static<typeof RunResult>;
+
+/** What every rendering of a result with `stopped_early` tells the reader. */
+export const STOPPED_EARLY_NOTICE =
+	"This review reached its time limit before it finished, so it can be incomplete. It has only what was verified by then.";
+/** Replaces the clean result, because an unfinished review that found nothing is not one. */
+export const STOPPED_EARLY_NO_FINDINGS = "No correctness findings before the review stopped.";
 
 /** GitHub's `#L10-L20` anchor and the matching `:10-20` suffix for a focus item. */
 function focusLines(f: ReviewFocus): { suffix: string; anchor: string } {
