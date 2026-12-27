@@ -239,6 +239,42 @@ describe("RepoContext", () => {
 		expect(parseGitHubRepo("https://github.com/org/repo")).toBe("org/repo");
 		expect(parseGitHubRepo("https://gitlab.com/org/repo.git")).toBeUndefined();
 	});
+
+	test("falls back cleanly when SKILL.md frontmatter has non-string, non-object, or malformed YAML", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "or-skill-fm-"));
+		try {
+			const git = (...args: string[]) => {
+				const res = Bun.spawnSync(["git", ...args], { cwd: dir, stdout: "pipe", stderr: "pipe" });
+				if (res.exitCode !== 0) throw new Error(new TextDecoder().decode(res.stderr));
+				return new TextDecoder().decode(res.stdout).trim();
+			};
+			git("init");
+			git("config", "user.email", "test@example.com");
+			git("config", "user.name", "Test");
+			const writeSkill = (slug: string, content: string) => {
+				const skillDir = join(dir, ".agents", "skills", slug);
+				mkdirSync(skillDir, { recursive: true });
+				writeFileSync(join(skillDir, "SKILL.md"), content);
+			};
+			writeSkill("typed-fields", "---\nname: 123\ndescription: true\n---\n# Title\nFallback description\n");
+			writeSkill("array-desc", "---\nname: [a, b]\ndescription: [one, two]\n---\nArray fallback\n");
+			writeSkill("scalar-fm", "---\nhello\n---\nScalar fallback\n");
+			writeSkill("bad-yaml", "---\nname: [unclosed\n---\nMalformed fallback\n");
+			git("add", ".");
+			git("commit", "-m", "skills");
+			const sha = git("rev-parse", "HEAD");
+
+			const ctx = await discoverRepoContext(new RepoView(dir, sha, sha), "base");
+			expect(ctx.skills.map((s) => ({ name: s.name, description: s.description }))).toEqual([
+				{ name: "array-desc", description: "Array fallback" },
+				{ name: "bad-yaml", description: "Skill at .agents/skills/bad-yaml/SKILL.md" },
+				{ name: "scalar-fm", description: "Scalar fallback" },
+				{ name: "typed-fields", description: "Fallback description" },
+			]);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
 });
 
 describe("CI safety guardrail for --allow-exec", () => {
