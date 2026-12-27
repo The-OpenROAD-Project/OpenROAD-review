@@ -213,7 +213,14 @@ function readEventPayload(eventPath: string | undefined): GitHubEventPayload {
 	return JSON.parse(text) as GitHubEventPayload;
 }
 
-export async function runGate(opts: RunGateOptions = {}): Promise<GateResult> {
+async function evaluateGate(opts: RunGateOptions): Promise<{
+	env: Record<string, string | undefined>;
+	logger: ActionsLogger;
+	gh: GitHubClient;
+	repo: string;
+	eventName: string;
+	decision: GateDecision;
+}> {
 	const env = opts.env ?? process.env;
 	const logger = opts.logger ?? defaultLogger;
 	const gh = GitHubClient.fromEnv(env, opts.fetchFn);
@@ -234,6 +241,27 @@ export async function runGate(opts: RunGateOptions = {}): Promise<GateResult> {
 			return gh.getCollaboratorPermission(repo, username);
 		},
 	);
+	return { env, logger, gh, repo, eventName, decision };
+}
+
+/**
+ * Side-effect-free trigger check for workflow pre-jobs that run outside the
+ * review job's `cancel-in-progress` concurrency group. Only writes `run`.
+ */
+export async function runPreflight(opts: RunGateOptions = {}): Promise<{ run: boolean; reason: string }> {
+	const { env, logger, decision } = await evaluateGate(opts);
+	if (!decision.run) {
+		logger.notice(`OpenROAD-review skipped: ${decision.reason}`);
+		writeGithubOutputs(env.GITHUB_OUTPUT, { run: "false" });
+		return { run: false, reason: decision.reason };
+	}
+	logger.notice(`OpenROAD-review preflight passed for PR #${decision.prNumber} (${decision.reason})`);
+	writeGithubOutputs(env.GITHUB_OUTPUT, { run: "true" });
+	return { run: true, reason: decision.reason };
+}
+
+export async function runGate(opts: RunGateOptions = {}): Promise<GateResult> {
+	const { env, logger, gh, repo, eventName, decision } = await evaluateGate(opts);
 
 	const writeSkip = (reason: string): GateResult => {
 		logger.notice(`OpenROAD-review skipped: ${reason}`);

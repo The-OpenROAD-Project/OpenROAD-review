@@ -152,12 +152,16 @@ jobs:
           gemini_api_key: ${{ secrets.GEMINI_API_KEY }}
 ```
 
-The job-level `if:` filters `pull_request_target` to non-draft PRs and filters
-`issue_comment` to `/review` comments on pull requests, so ordinary comments and
-drafts never start a job or cancel an in-progress review in the same concurrency
-group. It deliberately avoids checking `author_association`: GitHub masks
-private organization members as `CONTRIBUTOR` in webhook payloads, so the action
-itself verifies write permission via the collaborators API.
+The job-level `if:` avoids starting a runner on drafts and comments that do not
+start with `/review`. Because GitHub Actions evaluates `concurrency` before the
+action's `gate` step runs, a single-job direct caller cannot stop comments such
+as `/reviewing` or an unauthorized `/review` from cancelling an in-progress
+review, and `startsWith` drops comments with leading whitespace or blank lines.
+Use the [reusable workflow](#reusable-workflow-recommended) to run trigger and
+permission checks in a separate non-cancelling `gate` job first. The `if:`
+deliberately avoids checking `author_association`: GitHub masks private
+organization members as `CONTRIBUTOR` in webhook payloads, so the action itself
+verifies write permission via the collaborators API.
 
 When a GitHub App is configured (`app_id` and `private_key`), top-level
 `permissions: contents: read` is sufficient because the minted App installation
@@ -209,11 +213,13 @@ commit SHA with a version comment, e.g.
 
 ## Reusable workflow (recommended)
 
-`.github/workflows/pr-review.yml` wraps the composite action with job-level
-filtering for `pull_request_target` (when `auto_review` is `true` and the PR is
-not a draft) and `/review` `issue_comment` events, per-PR concurrency, and
-artifact upload for `review.md`, `findings.json` and the per-stage
-`transcripts/*.json` (every message, thought summary, tool call and tool
+`.github/workflows/pr-review.yml` runs a non-cancelling `gate` job first (pre-filtered
+with `contains(github.event.comment.body, '/review')` so leading whitespace and
+blank lines still reach `isReviewCommand`) that executes `src/action/main.ts preflight`
+to verify exact `/review` syntax and write permission before the `review` job
+enters its `cancel-in-progress: true` per-PR concurrency group. The `review` job
+then wraps the composite action and uploads artifacts for `review.md`, `findings.json`
+and the per-stage `transcripts/*.json` (every message, thought summary, tool call and tool
 result). The action runs the CLI with `--trace`, so the job log shows each tool
 call with its arguments, the model's thought summaries, and the timing, tokens,
 retries and errors of each model turn as they happen, and the job summary gets a per-stage table of time, tool calls, tokens and cost.

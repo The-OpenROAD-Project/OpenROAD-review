@@ -49,6 +49,36 @@ describe("job limits leave time to post the timeout notice", () => {
 	});
 });
 
+describe("workflows gate /review before cancelling an in-progress review", () => {
+	test.each([".github/workflows/pr-review.yml", ".github/workflows/review.yml"])("%s", (path) => {
+		const { jobs } = readYaml<{
+			jobs: {
+				gate: {
+					if: string;
+					concurrency?: unknown;
+					outputs: Record<string, string>;
+					steps: Step[];
+				};
+				review: {
+					needs: string;
+					if: string;
+					concurrency: { group: string; "cancel-in-progress": boolean };
+				};
+			};
+		}>(path);
+		expect(jobs.gate.concurrency).toBeUndefined();
+		expect(jobs.gate.if).toContain("contains(github.event.comment.body, '/review')");
+		expect(jobs.gate.if).not.toContain("startsWith(github.event.comment.body, '/review')");
+		expect(jobs.gate.outputs.run).toBe("${{ steps.preflight.outputs.run }}");
+		const preflight = jobs.gate.steps.find((s) => s.id === "preflight")!;
+		expect(preflight.run).toBe("bun src/action/main.ts preflight");
+		expect(jobs.gate.steps.some((s) => s.run?.includes("bun install"))).toBe(false);
+		expect(jobs.review.needs).toBe("gate");
+		expect(jobs.review.if).toBe("needs.gate.outputs.run == 'true'");
+		expect(jobs.review.concurrency["cancel-in-progress"]).toBe(true);
+	});
+});
+
 test("finalize receives the timeout signals", () => {
 	const finalize = action.runs.steps.find((s) => s.name === "Finalize review")!;
 	expect(finalize.env).toMatchObject({

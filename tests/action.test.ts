@@ -16,6 +16,7 @@ import {
 	hasWritePermission,
 	isReviewCommand,
 	runGate,
+	runPreflight,
 } from "../src/action/gate.ts";
 import type { ActionsLogger, CollaboratorPermission, FetchFn, ReviewNode } from "../src/action/github.ts";
 import type { RunResult } from "../src/core/schema.ts";
@@ -561,6 +562,132 @@ describe("runGate end-to-end with fake fetch", () => {
 			expect(result.checkRunId).toBeUndefined();
 			expect(calls.some((c) => c.url.endsWith("/check-runs"))).toBe(false);
 			expect(readFileSync(outputPath, "utf8")).toContain("check_run_id=\n");
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+});
+
+describe("runPreflight", () => {
+	async function preflight(
+		eventName: string,
+		payload: GitHubEventPayload,
+		opts: { autoReview?: string; perm?: CollaboratorPermission | null } = {},
+	) {
+		const dir = mkdtempSync(join(tmpdir(), "or-preflight-test-"));
+		try {
+			const eventPath = join(dir, "event.json");
+			const outputPath = join(dir, "github-output.txt");
+			writeFileSync(eventPath, JSON.stringify(payload));
+			writeFileSync(outputPath, "");
+			const calls: string[] = [];
+			const { logger } = makeLogger();
+			const result = await runPreflight({
+				env: {
+					GH_TOKEN: "tok",
+					GITHUB_REPOSITORY: "org/repo",
+					GITHUB_EVENT_NAME: eventName,
+					GITHUB_EVENT_PATH: eventPath,
+					GITHUB_OUTPUT: outputPath,
+					INPUT_AUTO_REVIEW: opts.autoReview ?? "false",
+				},
+				fetchFn: async (url) => {
+					calls.push(url);
+					if (url.includes("/collaborators/") && url.endsWith("/permission")) {
+						return opts.perm ? jsonResponse(opts.perm) : jsonResponse({ message: "not found" }, 404);
+					}
+					return jsonResponse({ message: "unexpected" }, 500);
+				},
+				logger,
+			});
+			return { result, output: readFileSync(outputPath, "utf8"), calls };
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	}
+
+	const commentEvent = (body: string, user = { login: "alice", type: "User" }): GitHubEventPayload => ({
+		action: "created",
+		issue: { number: 42, state: "open", pull_request: {} },
+		comment: { id: 555, body, user },
+	});
+
+	test("accepts /review with leading whitespace, blank lines, and mixed case for writers without side effects", async () => {
+		for (const body of ["/review", "  /review", "\n\n  /REVIEW\r\nfollow-up note"]) {
+			const { result, output, calls } = await preflight("issue_comment", commentEvent(body), {
+				perm: { permission: "write" },
+			});
+			expect(result.run).toBe(true);
+			expect(output).toBe("run=true\n");
+			expect(calls).toEqual(["https://api.github.com/repos/org/repo/collaborators/alice/permission"]);
+		}
+	});
+
+	test("rejects prefix lookalikes, extra args, and unauthorized commenters", async () => {
+		for (const body of ["/reviewing this now", "/review please", "/review extra"]) {
+			const { result, output, calls } = await preflight("issue_comment", commentEvent(body), {
+				perm: { permission: "admin" },
+			});
+			expect(result.run).toBe(false);
+			expect(output).toBe("run=false\n");
+			expect(calls).toEqual([]);
+		}
+
+		const reader = await preflight("issue_comment", commentEvent("/review", { login: "bob", type: "User" }), {
+			perm: { permission: "read" },
+		});
+		expect(reader.result.run).toBe(false);
+		expect(reader.output).toBe("run=false\n");
+		expect(reader.calls).toEqual(["https://api.github.com/repos/org/repo/collaborators/bob/permission"]);
+
+		const outsider = await preflight("issue_comment", commentEvent("/review", { login: "eve", type: "User" }), {
+			perm: null,
+		});
+		expect(outsider.result.run).toBe(false);
+		expect(outsider.output).toBe("run=false\n");
+	});
+
+	test("passes non-draft pull_request_target without API calls when auto_review is enabled", async () => {
+		const { result, output, calls } = await preflight(
+			"pull_request_target",
+			{
+				action: "opened",
+				pull_request: { number: 77, state: "open", draft: false, user: { login: "fork-user", type: "User" } },
+			},
+			{ autoReview: "true" },
+		);
+		expect(result.run).toBe(true);
+		expect(output).toBe("run=true\n");
+		expect(calls).toEqual([]);
+	});
+
+	test("CLI preflight subcommand runs without node_modules dependencies", () => {
+		const dir = mkdtempSync(join(tmpdir(), "or-preflight-cli-"));
+		try {
+			const eventPath = join(dir, "event.json");
+			const outputPath = join(dir, "github-output.txt");
+			writeFileSync(eventPath, JSON.stringify(commentEvent("/reviewing this")));
+			writeFileSync(outputPath, "");
+			const srcDir = join(dir, "src", "action");
+			mkdirSync(srcDir, { recursive: true });
+			for (const f of ["main.ts", "gate.ts", "github.ts"]) {
+				writeFileSync(join(srcDir, f), readFileSync(join(import.meta.dir, "../src/action", f)));
+			}
+			const proc = Bun.spawnSync([process.execPath, join(srcDir, "main.ts"), "preflight"], {
+				cwd: dir,
+				env: {
+					...process.env,
+					GITHUB_REPOSITORY: "org/repo",
+					GITHUB_EVENT_NAME: "issue_comment",
+					GITHUB_EVENT_PATH: eventPath,
+					GITHUB_OUTPUT: outputPath,
+					INPUT_AUTO_REVIEW: "false",
+				},
+				stdout: "pipe",
+				stderr: "pipe",
+			});
+			expect(proc.exitCode).toBe(0);
+			expect(readFileSync(outputPath, "utf8")).toBe("run=false\n");
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
 		}

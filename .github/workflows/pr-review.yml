@@ -63,11 +63,60 @@ permissions:
   contents: read
 
 jobs:
-  review:
+  # Check /review and write permission outside the review job's concurrency
+  # group so non-command comments and unauthorized users cannot cancel an
+  # in-progress review.
+  gate:
     if: >-
       inputs.pr_number != '' ||
       (inputs.auto_review && (github.event_name == 'pull_request_target' || github.event_name == 'pull_request') && !github.event.pull_request.draft) ||
-      (github.event_name == 'issue_comment' && github.event.issue.pull_request && startsWith(github.event.comment.body, '/review'))
+      (github.event_name == 'issue_comment' && github.event.issue.pull_request && contains(github.event.comment.body, '/review'))
+    runs-on: ${{ inputs.runs_on }}
+    timeout-minutes: 5
+    outputs:
+      run: ${{ steps.preflight.outputs.run }}
+    steps:
+      - name: Check out OpenROAD-review
+        shell: bash
+        env:
+          WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
+          WORKFLOW_SHA: ${{ job.workflow_sha }}
+        run: |
+          set -euo pipefail
+          mkdir -p _openroad-review
+          git -C _openroad-review init --quiet
+          git -C _openroad-review fetch --depth 1 --no-tags \
+            "${GITHUB_SERVER_URL}/${WORKFLOW_REPOSITORY}.git" "${WORKFLOW_SHA}"
+          git -C _openroad-review checkout --quiet --detach FETCH_HEAD
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: "1.4.5"
+
+      - name: Create GitHub App token
+        id: app-token
+        if: ${{ inputs.app_id != '' && github.event_name == 'issue_comment' }}
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ inputs.app_id }}
+          private-key: ${{ secrets.OPENROAD_REVIEW_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+
+      - name: Check review trigger
+        id: preflight
+        shell: bash
+        working-directory: _openroad-review
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token || github.token }}
+          INPUT_PR_NUMBER: ${{ inputs.pr_number }}
+          INPUT_AUTO_REVIEW: ${{ inputs.auto_review }}
+        run: bun src/action/main.ts preflight
+
+  review:
+    needs: gate
+    if: needs.gate.outputs.run == 'true'
     concurrency:
       group: openroad-review-${{ github.repository }}-${{ inputs.pr_number || github.event.pull_request.number || github.event.issue.number }}
       cancel-in-progress: true
