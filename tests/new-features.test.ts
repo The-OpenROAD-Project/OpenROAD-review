@@ -111,6 +111,27 @@ describe("Workspace", () => {
 		}
 	});
 
+	test.skipIf(process.platform === "win32")("runCommand timeout kills grandchild processes and escalates to SIGKILL", async () => {
+		const repo = await makeRepo();
+		const ws = await Workspace.create({ repoPath: repo.dir, base: repo.base, head: repo.head });
+		try {
+			const t0 = performance.now();
+			const out = await ws.runCommand('echo before; sh -c "sleep 10" & wait', 1_000);
+			const elapsed = performance.now() - t0;
+			expect(out).toContain("[command timed out after 1s]");
+			expect(out).toContain("stdout:\nbefore");
+			expect(elapsed).toBeLessThan(3_000);
+
+			const t1 = performance.now();
+			const trapped = await ws.runCommand('trap "" TERM; (trap "" TERM; sleep 10) & wait', 1_000);
+			const elapsedTrapped = performance.now() - t1;
+			expect(trapped).toContain("[command timed out after 1s]");
+			expect(elapsedTrapped).toBeLessThan(4_000);
+		} finally {
+			await ws.dispose();
+		}
+	});
+
 	test("strips secret environment variables in sanitizeCommandEnv and runCommand", async () => {
 		const clean = sanitizeCommandEnv({
 			PATH: "/usr/bin",

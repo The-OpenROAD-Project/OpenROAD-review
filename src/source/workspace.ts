@@ -39,6 +39,59 @@ import {
 
 export const DEFAULT_CMD_TIMEOUT_MS = 60_000;
 export const MAX_CMD_TIMEOUT_MS = 300_000;
+const KILL_GRACE_MS = 1_000;
+const STREAM_DRAIN_MS = 250;
+
+function killProcessTree(proc: Bun.Subprocess<"ignore", "pipe", "pipe">, signal: "SIGTERM" | "SIGKILL"): void {
+	if (process.platform === "win32") {
+		try {
+			Bun.spawnSync(["taskkill", "/T", "/F", "/PID", String(proc.pid)], {
+				stdout: "ignore",
+				stderr: "ignore",
+				stdin: "ignore",
+			});
+			return;
+		} catch {
+			// Fall back to signaling the direct child if taskkill is unavailable.
+		}
+	} else {
+		try {
+			process.kill(-proc.pid, signal);
+			return;
+		} catch (err) {
+			if ((err as NodeJS.ErrnoException).code === "ESRCH") return;
+		}
+	}
+	try {
+		proc.kill(signal);
+	} catch {
+		// Process already exited.
+	}
+}
+
+async function readStream(stream: ReadableStream<Uint8Array>, signal: AbortSignal): Promise<string> {
+	const reader = stream.getReader();
+	const decoder = new TextDecoder();
+	let text = "";
+	const onAbort = () => {
+		void reader.cancel().catch(() => {});
+	};
+	signal.addEventListener("abort", onAbort, { once: true });
+	try {
+		while (!signal.aborted) {
+			const { value, done } = await reader.read();
+			if (done) break;
+			text += decoder.decode(value, { stream: true });
+		}
+		text += decoder.decode();
+	} catch {
+		// Stream cancelled after timeout cleanup.
+	} finally {
+		signal.removeEventListener("abort", onAbort);
+		reader.releaseLock();
+	}
+	return text;
+}
 
 const SECRET_ENV_PATTERN =
 	/(?:KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL)|^(?:GH_|GITHUB_TOKEN$|GEMINI_|ANTHROPIC_|OPENAI_)/i;
@@ -234,16 +287,25 @@ export class Workspace {
 			stdout: "pipe",
 			stderr: "pipe",
 			stdin: "ignore",
+			detached: process.platform !== "win32",
 		});
 		let timedOut = false;
+		let killTimer: ReturnType<typeof setTimeout> | undefined;
+		let drainTimer: ReturnType<typeof setTimeout> | undefined;
+		const streamAbort = new AbortController();
 		const timer = setTimeout(() => {
 			timedOut = true;
-			proc.kill();
+			killProcessTree(proc, "SIGTERM");
+			killTimer = setTimeout(() => {
+				killProcessTree(proc, "SIGKILL");
+				// Unblock pipe reads if a descendant escaped the process group (e.g. setsid).
+				drainTimer = setTimeout(() => streamAbort.abort(), STREAM_DRAIN_MS);
+			}, KILL_GRACE_MS);
 		}, ms);
 		try {
 			const [stdout, stderr, code] = await Promise.all([
-				new Response(proc.stdout).text(),
-				new Response(proc.stderr).text(),
+				readStream(proc.stdout, streamAbort.signal),
+				readStream(proc.stderr, streamAbort.signal),
 				proc.exited,
 			]);
 			const parts = [
@@ -254,6 +316,8 @@ export class Workspace {
 			return truncate(parts.join("\n\n"), MAX_OUTPUT_CHARS);
 		} finally {
 			clearTimeout(timer);
+			if (killTimer) clearTimeout(killTimer);
+			if (drainTimer) clearTimeout(drainTimer);
 		}
 	}
 }
