@@ -479,6 +479,102 @@ describe("GitHub PR review payload (--post)", () => {
 		expect(ticks.comments[0]!.body).toContain("````cpp\ns = ```x```;\n````");
 		expect(ticks.comments[0]!.body).not.toMatch(/`{3,}suggestion/);
 	});
+
+	test("falls back to single-line inline comment when a range spans a diff gap or multiple hunks", () => {
+		const base = {
+			schema_version: 2 as const,
+			tool_version: "0.2.0",
+			engine: "pi" as const,
+			tools_mode: "read-only" as const,
+			profile_fingerprint: "abc",
+			discovered_docs: [],
+			discovered_skills: [],
+			started_at: "",
+			finished_at: "",
+			target: { kind: "pr" as const, repo: "o/r", base: "1", head: "2", files: ["src/a.cc"], additions: 2, deletions: 0 },
+			hygiene: [],
+			usage: [],
+			totals: { input_tokens: 0, output_tokens: 0, cost_usd: 0, seconds: 0 },
+		};
+		const make = (id: string, line: number, end_line: number, suggestion: string) => ({
+			id,
+			title: id,
+			severity: "high" as const,
+			kind: "bug" as const,
+			trigger: "x",
+			consequence: "y",
+			proof: "z",
+			suggestion,
+			locations: [{ file: "src/a.cc", line, end_line, code_snippet: "" }],
+		});
+
+		// Two separate hunks: [10..13] and [101..104].
+		const twoHunkDiff = [
+			"diff --git a/src/a.cc b/src/a.cc",
+			"--- a/src/a.cc",
+			"+++ b/src/a.cc",
+			"@@ -10,3 +10,4 @@",
+			" line10",
+			"+added11",
+			" line12",
+			" line13",
+			"@@ -100,3 +101,4 @@",
+			" line101",
+			"+added102",
+			" line103",
+			" line104",
+		].join("\n");
+		const crossHunk = buildReviewPayload(
+			{
+				...base,
+				findings: [
+					make("F1", 11, 102, "fix1();"),
+					make("F2", 101, 103, "fix2();"),
+					make("F3", 11, 1_000_000_000, "fix3();"),
+				],
+			},
+			twoHunkDiff,
+		);
+		expect(crossHunk.comments).toHaveLength(3);
+		expect(crossHunk.comments[0]).toMatchObject({ path: "src/a.cc", line: 11, side: "RIGHT" });
+		expect(crossHunk.comments[0]).not.toHaveProperty("start_line");
+		expect(crossHunk.comments[0]).not.toHaveProperty("start_side");
+		expect(crossHunk.comments[0]!.body).not.toContain("Proposed fix");
+		// Valid in-hunk finding keeps its multi-line range and proposed fix.
+		expect(crossHunk.comments[1]).toMatchObject({ path: "src/a.cc", start_line: 101, start_side: "RIGHT", line: 103, side: "RIGHT" });
+		expect(crossHunk.comments[1]!.body).toContain("Proposed fix");
+		expect(crossHunk.comments[2]).toMatchObject({ path: "src/a.cc", line: 11, side: "RIGHT" });
+		expect(crossHunk.comments[2]).not.toHaveProperty("start_line");
+		expect(crossHunk.comments[2]!.body).not.toContain("Proposed fix");
+
+		// Single -U5 hunk whose unchanged lines 10-11 fall outside GitHub's -U3 context.
+		const ctx = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => ` line ${from + i}`);
+		const splitDiff = [
+			"diff --git a/src/a.cc b/src/a.cc",
+			"--- a/src/a.cc",
+			"+++ b/src/a.cc",
+			"@@ -1,19 +1,19 @@",
+			...ctx(1, 5),
+			"-old 6",
+			"+new 6",
+			...ctx(7, 14),
+			"+new 15",
+			"-old 15",
+			...ctx(16, 20),
+		].join("\n");
+		const acrossGap = buildReviewPayload(
+			{
+				...base,
+				findings: [make("F1", 7, 14, "span();"), make("F2", 6, 9, "local();")],
+			},
+			splitDiff,
+		);
+		expect(acrossGap.comments[0]).toMatchObject({ path: "src/a.cc", line: 7, side: "RIGHT" });
+		expect(acrossGap.comments[0]).not.toHaveProperty("start_line");
+		expect(acrossGap.comments[0]!.body).not.toContain("Proposed fix");
+		expect(acrossGap.comments[1]).toMatchObject({ path: "src/a.cc", start_line: 6, start_side: "RIGHT", line: 9, side: "RIGHT" });
+		expect(acrossGap.comments[1]!.body).toContain("Proposed fix");
+	});
 });
 
 describe("agy read-only git filter", () => {

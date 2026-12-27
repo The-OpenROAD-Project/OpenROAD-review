@@ -267,6 +267,18 @@ function modelName(result: RunResult): string | undefined {
 	return m ? (m.split("/").pop() ?? m) : undefined;
 }
 
+/**
+ * GitHub requires every head line in a multi-line comment range to appear in
+ * the same diff hunk (no unshown gap between `startLine` and `endLine`).
+ */
+function isContiguousHeadRange(lines: Set<number>, startLine: number, endLine: number): boolean {
+	if (endLine - startLine + 1 > lines.size) return false;
+	for (let line = startLine; line <= endLine; line++) {
+		if (!lines.has(line)) return false;
+	}
+	return true;
+}
+
 export function buildReviewPayload(
 	result: RunResult,
 	diff: string,
@@ -284,7 +296,7 @@ export function buildReviewPayload(
 		const lines = loc && loc.side !== "base" ? diffLines.get(loc.file) : undefined;
 		if (loc && lines && lines.has(loc.line)) {
 			const multi = loc.end_line !== undefined && loc.end_line > loc.line;
-			const rangeOnDiff = multi && lines.has(loc.end_line!);
+			const rangeOnDiff = multi && isContiguousHeadRange(lines, loc.line, loc.end_line!);
 			// A suggestion replaces exactly the commented lines, so only attach it when
 			// the comment covers the finding's whole range.
 			const suggestion = !multi || rangeOnDiff;
