@@ -85,6 +85,22 @@ inputs:
     description: API key for google/* models.
     required: false
     default: ""
+  google_cloud_api_key:
+    description: API key for google-vertex/* models (Vertex AI Express Mode).
+    required: false
+    default: ""
+  google_cloud_project:
+    description: >-
+      Google Cloud project ID for google-vertex/* models using Application
+      Default Credentials (for example via google-github-actions/auth).
+    required: false
+    default: ""
+  google_cloud_location:
+    description: >-
+      Google Cloud location for google-vertex/* models using ADC (for example
+      "global" for gemini-4-neon).
+    required: false
+    default: ""
   anthropic_api_key:
     description: API key for anthropic/* models.
     required: false
@@ -166,6 +182,9 @@ runs:
       env:
         GH_TOKEN: ${{ steps.app-token.outputs.token || inputs.github_token }}
         GEMINI_API_KEY: ${{ inputs.gemini_api_key }}
+        INPUT_GOOGLE_CLOUD_API_KEY: ${{ inputs.google_cloud_api_key }}
+        INPUT_GOOGLE_CLOUD_PROJECT: ${{ inputs.google_cloud_project }}
+        INPUT_GOOGLE_CLOUD_LOCATION: ${{ inputs.google_cloud_location }}
         ANTHROPIC_API_KEY: ${{ inputs.anthropic_api_key }}
         OPENAI_API_KEY: ${{ inputs.openai_api_key }}
         OPENROAD_REVIEW_HOME: ${{ runner.temp }}/openroad-review
@@ -187,6 +206,9 @@ runs:
       working-directory: ${{ github.action_path }}
       run: |
         set -euo pipefail
+        if [ -n "${INPUT_GOOGLE_CLOUD_API_KEY:-}" ]; then export GOOGLE_CLOUD_API_KEY="${INPUT_GOOGLE_CLOUD_API_KEY}"; fi
+        if [ -n "${INPUT_GOOGLE_CLOUD_PROJECT:-}" ]; then export GOOGLE_CLOUD_PROJECT="${INPUT_GOOGLE_CLOUD_PROJECT}"; fi
+        if [ -n "${INPUT_GOOGLE_CLOUD_LOCATION:-}" ]; then export GOOGLE_CLOUD_LOCATION="${INPUT_GOOGLE_CLOUD_LOCATION}"; fi
         if [ -z "${HEAD_SHA}" ]; then
           echo "::error::gate step did not output head_sha"
           exit 1

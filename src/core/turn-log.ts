@@ -3,6 +3,7 @@
  * stopped review shows where its time went.
  */
 import type { AgentSessionEvent } from "@earendil-works/pi-coding-agent";
+import { redactCloudProject } from "./redact.ts";
 
 export interface TurnTokens {
 	/** Input tokens that were not read from the cache. */
@@ -105,7 +106,7 @@ export class TurnLog {
 				wait_seconds: this.wait ?? total,
 				seconds: total,
 				tokens: tokensOf(usage),
-				error: failed ? errorMessage || stopReason : undefined,
+				error: failed ? redactCloudProject(errorMessage || stopReason) : undefined,
 			});
 		} else if (event.type === "auto_retry_start") {
 			this.retrying = true;
@@ -115,7 +116,7 @@ export class TurnLog {
 				retry: event.attempt,
 				max_retries: event.maxAttempts,
 				delay_seconds: seconds(event.delayMs),
-				error: event.errorMessage,
+				error: redactCloudProject(event.errorMessage),
 			});
 		} else if (event.type === "auto_retry_end") {
 			this.retrying = false;
@@ -128,7 +129,7 @@ export class TurnLog {
 				retry: event.attempt,
 				max_retries: event.maxAttempts,
 				delay_seconds: seconds(event.delayMs),
-				error: event.errorMessage,
+				error: redactCloudProject(event.errorMessage),
 			});
 		} else if (event.type === "summarization_retry_attempt_start") {
 			this.emit({ type: "compaction_start" });
@@ -138,7 +139,7 @@ export class TurnLog {
 				type: "compaction",
 				seconds: this.compactedAt === undefined ? undefined : seconds(performance.now() - this.compactedAt),
 				tokens: tokensOf(event.result?.usage),
-				error: event.errorMessage || (event.aborted ? "aborted" : undefined),
+				error: event.errorMessage ? redactCloudProject(event.errorMessage) : event.aborted ? "aborted" : undefined,
 			});
 			this.compactedAt = undefined;
 		}

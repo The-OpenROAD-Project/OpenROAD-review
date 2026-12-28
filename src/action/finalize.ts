@@ -7,6 +7,7 @@
  */
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { redactCloudProject } from "../core/redact.ts";
 import { type RunResult, STOPPED_EARLY_NOTICE } from "../core/schema.ts";
 import { REVIEW_MARKER } from "../source/github-post.ts";
 import {
@@ -170,7 +171,7 @@ export function formatCheckRunSummary(
 ): string {
 	if (outcome !== "success" || !result) {
 		const lines = [`Review did not complete (outcome: \`${outcome || "unknown"}\`).`];
-		const errors = result?.usage.filter((u) => u.error).map((u) => `- \`${u.stage}\`: ${u.error}`) ?? [];
+		const errors = result?.usage.filter((u) => u.error).map((u) => `- \`${u.stage}\`: ${redactCloudProject(u.error!)}`) ?? [];
 		if (errors.length > 0) lines.push("", ...errors);
 		if (posted?.url) lines.push("", `- **Review:** [View posted review](${posted.url})`);
 		return lines.join("\n");

@@ -21,6 +21,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import type { Static, TSchema } from "typebox";
 import { type Deadline, DeadlineGuard } from "./deadline.ts";
+import { redactCloudProject } from "./redact.ts";
 import type { EngineName, StageUsage } from "./schema.ts";
 import { isCiEnvironment, submitTool } from "./tools.ts";
 import { isMeaningfulOutputEvent, type TurnEvent, TurnLog } from "./turn-log.ts";
@@ -104,20 +105,64 @@ export const OPENROAD_REVIEW_HOME =
 /** Official API endpoint hosts allowed per provider, preventing a compromised catalog from redirecting API keys. */
 export const ALLOWED_MODEL_HOSTS: Readonly<Record<string, readonly string[]>> = {
 	google: ["generativelanguage.googleapis.com"],
+	"google-vertex": [
+		"aiplatform.googleapis.com",
+		"<location>-aiplatform.googleapis.com",
+		"aiplatform.<location>.rep.googleapis.com",
+	],
 	anthropic: ["api.anthropic.com"],
 	openai: ["api.openai.com"],
 	"openai-codex": ["chatgpt.com"],
 };
+
+const VERTEX_HOST_PATTERNS = [
+	/^aiplatform\.googleapis\.com$/,
+	/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?-aiplatform\.googleapis\.com$/,
+	/^aiplatform\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.rep\.googleapis\.com$/,
+];
+
+const VERTEX_LOCATION_PATTERN = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/;
+
+function isAllowedHost(provider: string, host: string): boolean {
+	if (provider === "google-vertex") {
+		return VERTEX_HOST_PATTERNS.some((re) => re.test(host));
+	}
+	return ALLOWED_MODEL_HOSTS[provider]?.includes(host) ?? false;
+}
+
+export { redactCloudProject };
 
 /** Returns false in CI so model definitions come only from the locked bundled catalog. */
 export function isModelNetworkAllowed(env: NodeJS.ProcessEnv = process.env): boolean {
 	return !isCiEnvironment(env);
 }
 
+function assertOfficialHttpsUrl(
+	model: { provider: string; id: string },
+	rawUrl: string,
+	displayUrl: string | undefined,
+	allowed: readonly string[],
+	sourceLabel: string,
+): void {
+	const shown = displayUrl !== undefined ? ` "${displayUrl}"` : "";
+	let url: URL;
+	try {
+		url = new URL(rawUrl);
+	} catch {
+		throw new Error(`Refusing model ${model.provider}/${model.id}: invalid ${sourceLabel}${shown}.`);
+	}
+	const host = url.hostname.toLowerCase();
+	if (url.protocol !== "https:" || url.username !== "" || url.password !== "" || url.port !== "" || !isAllowedHost(model.provider, host)) {
+		throw new Error(
+			`Refusing model ${model.provider}/${model.id}: ${sourceLabel}${shown} is not an allowed ${model.provider} host (${allowed.join(", ")}).`,
+		);
+	}
+}
+
 /** Refuses any resolved model whose API endpoint is not an official HTTPS host for its provider. */
 export function assertAllowedModelEndpoint(
 	model: { provider: string; id: string; api?: string; baseUrl?: string },
-	opts: { allowFaux?: boolean } = {},
+	opts: { allowFaux?: boolean; env?: NodeJS.ProcessEnv } = {},
 ): void {
 	if (opts.allowFaux && model.provider === "faux" && model.api?.startsWith("faux:") && model.baseUrl === "http://localhost:0") {
 		return;
@@ -131,17 +176,28 @@ export function assertAllowedModelEndpoint(
 	if (!model.baseUrl) {
 		throw new Error(`Refusing model ${model.provider}/${model.id}: missing API baseUrl.`);
 	}
-	let url: URL;
-	try {
-		url = new URL(model.baseUrl);
-	} catch {
-		throw new Error(`Refusing model ${model.provider}/${model.id}: invalid API baseUrl "${model.baseUrl}".`);
-	}
-	const host = url.hostname.toLowerCase();
-	if (url.protocol !== "https:" || url.username !== "" || url.password !== "" || url.port !== "" || !allowed.includes(host)) {
-		throw new Error(
-			`Refusing model ${model.provider}/${model.id}: endpoint "${model.baseUrl}" is not an allowed ${model.provider} host (${allowed.join(", ")}).`,
-		);
+	const rawBaseUrl =
+		model.provider === "google-vertex" && model.baseUrl.includes("{location}")
+			? model.baseUrl.replace("{location}", "global")
+			: model.baseUrl;
+	assertOfficialHttpsUrl(model, rawBaseUrl, model.baseUrl, allowed, "API baseUrl");
+	if (model.provider === "google-vertex") {
+		const env = opts.env ?? process.env;
+		// Check raw GOOGLE_CLOUD_LOCATION without trimming or case-folding because pi-ai
+		// and @google/genai use the raw string (and match "global" case-sensitively).
+		const location = env.GOOGLE_CLOUD_LOCATION;
+		if (location !== undefined && location !== "" && !VERTEX_LOCATION_PATTERN.test(location)) {
+			throw new Error(
+				`Refusing model ${model.provider}/${model.id}: invalid GOOGLE_CLOUD_LOCATION "${location}".`,
+			);
+		}
+		// pi-ai drops template baseUrls containing "{location}", so @google/genai falls
+		// back to GOOGLE_VERTEX_BASE_URL when set. Validate it against the same allowlist
+		// without echoing the raw value, which may contain userinfo or query tokens.
+		const override = env.GOOGLE_VERTEX_BASE_URL;
+		if (override !== undefined && override !== "") {
+			assertOfficialHttpsUrl(model, override, undefined, allowed, "GOOGLE_VERTEX_BASE_URL");
+		}
 	}
 }
 
@@ -159,6 +215,7 @@ export function modelRuntime(): Promise<ModelRuntime> {
 		});
 		const keys: Record<string, string | undefined> = {
 			google: process.env.GEMINI_API_KEY,
+			"google-vertex": process.env.GOOGLE_CLOUD_API_KEY,
 			anthropic: process.env.ANTHROPIC_API_KEY,
 			openai: process.env.OPENAI_API_KEY,
 		};
@@ -523,7 +580,11 @@ export async function runPiStage<S extends TSchema>(spec: StageSpec<S>, onEvent?
 				session.subscribe((event) => {
 					turns.handle(event);
 					if (event.type === "message_end") {
-						transcript.push(event.message);
+						const msg =
+							event.message.role === "assistant" && event.message.errorMessage
+								? { ...event.message, errorMessage: redactCloudProject(event.message.errorMessage) }
+								: event.message;
+						transcript.push(msg);
 						onEvent?.({ type: "message", stage: spec.name, transcript });
 					}
 					if (event.type === "tool_execution_start") {
@@ -573,7 +634,9 @@ export async function runPiStage<S extends TSchema>(spec: StageSpec<S>, onEvent?
 						.filter((m) => m.role === "assistant" && m.stopReason === "error" && m.errorMessage)
 						.at(-1)?.errorMessage;
 					const ended = `stage ended without a valid submit${guard?.expired ? " before the time limit" : ""}`;
-					usage.error = lastError ? `${ended}; last model error: ${lastError.replace(/\s+/g, " ").slice(0, 300)}` : ended;
+					usage.error = lastError
+						? `${ended}; last model error: ${redactCloudProject(lastError.replace(/\s+/g, " ")).slice(0, 300)}`
+						: ended;
 				}
 			} finally {
 				guard?.stop();
@@ -583,7 +646,7 @@ export async function runPiStage<S extends TSchema>(spec: StageSpec<S>, onEvent?
 			rmSync(cwd, { recursive: true, force: true });
 		}
 	} catch (err) {
-		usage.error = err instanceof Error ? err.message : String(err);
+		usage.error = redactCloudProject(err instanceof Error ? err.message : String(err));
 	}
 	usage.seconds = Math.round((performance.now() - started) / 100) / 10;
 	onEvent?.({ type: "end", stage: spec.name, usage });
