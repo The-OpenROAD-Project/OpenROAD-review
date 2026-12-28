@@ -23,7 +23,8 @@ export type Side = "head" | "base";
 
 /** Upper bound on the text a single tool call returns. */
 export const MAX_OUTPUT_CHARS = 30_000;
-export const MAX_READ_LINES = 600;
+export const MAX_READ_OUTPUT_CHARS = 48_000;
+export const MAX_READ_LINES = 800;
 
 interface TreeEntry {
 	mode: string;
@@ -51,11 +52,121 @@ export function hasGitPathComponent(path: string): boolean {
 
 export function normalizePath(path: string): string {
 	let p = path.trim().replaceAll("\\", "/");
-	while (p.startsWith("./")) p = p.slice(2);
 	while (p.startsWith("/")) p = p.slice(1);
 	if (p.endsWith("/")) p = p.slice(0, -1);
-	if (p.split("/").includes("..")) throw new Error(`path may not contain '..': ${path}`);
-	return p;
+	const parts = p.split("/").filter((part) => part !== "" && part !== ".");
+	if (parts.includes("..")) throw new Error(`path may not contain '..': ${path}`);
+	return parts.join("/");
+}
+
+export interface FileSlice {
+	text: string;
+	/** Exact line range delivered (absent for errors or mid-line truncations). */
+	range?: { start: number; end: number; total: number };
+	truncated: boolean;
+}
+
+/**
+ * Formats a numbered file line slice within `maxChars`, cutting cleanly at a
+ * line boundary whenever possible so the header, continuation hint, and
+ * returned `range` match the exact lines delivered.
+ */
+export function formatFileSlice(opts: {
+	path: string;
+	side: Side;
+	rev: string;
+	content: string;
+	start: number;
+	end?: number;
+	maxChars?: number;
+}): FileSlice {
+	const lines = opts.content.split("\n");
+	if (lines.at(-1) === "") lines.pop();
+	const first = Math.max(1, opts.start);
+	if (first > lines.length) {
+		return { text: `${opts.path} has only ${lines.length} lines.`, truncated: false };
+	}
+	const last = Math.min(lines.length, opts.end ?? Number.POSITIVE_INFINITY, first + MAX_READ_LINES - 1);
+	if (last < first) {
+		return { text: `${opts.path}: empty line range (${first}-${last}).`, truncated: false };
+	}
+	const width = String(last).length;
+	const numbered = lines.slice(first - 1, last).map((l, i) => `${String(first + i).padStart(width)}  ${l}`);
+	const shortRev = opts.rev.slice(0, 12);
+	const makeText = (endLine: number, bodyLines: string[]) => {
+		const more =
+			endLine < lines.length
+				? `\n[lines ${first}-${endLine} of ${lines.length}; read on with start_line=${endLine + 1}]`
+				: "";
+		return `${opts.path} @ ${opts.side} (${shortRev}), lines ${first}-${endLine} of ${lines.length}:\n${bodyLines.join("\n")}${more}`;
+	};
+	const full = makeText(last, numbered);
+	const limit = opts.maxChars ?? MAX_READ_OUTPUT_CHARS;
+	if (full.length <= limit) {
+		return { text: full, range: { start: first, end: last, total: lines.length }, truncated: false };
+	}
+	// Include the continuation footer in overhead even when the requested slice reached EOF.
+	const worstFooterLen = `\n[lines ${first}-${last} of ${lines.length}; read on with start_line=${last + 1}]`.length;
+	const maxOverhead = `${opts.path} @ ${opts.side} (${shortRev}), lines ${first}-${last} of ${lines.length}:\n`.length + worstFooterLen;
+	let used = maxOverhead;
+	let count = 0;
+	for (const line of numbered) {
+		const add = (count > 0 ? 1 : 0) + line.length;
+		if (used + add > limit) break;
+		used += add;
+		count++;
+	}
+	while (count > 0) {
+		const actualEnd = first + count - 1;
+		const fitted = makeText(actualEnd, numbered.slice(0, count));
+		if (fitted.length <= limit) {
+			return { text: fitted, range: { start: first, end: actualEnd, total: lines.length }, truncated: false };
+		}
+		count--;
+	}
+	return { text: truncate(full, limit), truncated: true };
+}
+
+/** Refits an already-formatted `FileSlice` to a tighter batch character budget at a line boundary. */
+export function fitFileSlice(slice: FileSlice, maxChars: number): FileSlice {
+	if (slice.text.length <= maxChars) return slice;
+	if (!slice.range) return { text: truncate(slice.text, maxChars), truncated: true };
+
+	const nl = slice.text.indexOf("\n");
+	if (nl < 0) return { text: truncate(slice.text, maxChars), truncated: true };
+	const header = slice.text.slice(0, nl);
+	const rest = slice.text.slice(nl + 1);
+	const allLines = rest.split("\n");
+	const hasFooter = allLines.at(-1)?.startsWith("[lines ") && allLines.at(-1)?.includes("read on with start_line=");
+	const bodyLines = hasFooter ? allLines.slice(0, -1) : allLines;
+
+	const { start, total } = slice.range;
+	const headerPrefix = header.replace(/lines \d+-\d+ of \d+:$/, "");
+	const build = (endLine: number, kept: string[]) => {
+		const footer =
+			endLine < total ? `\n[lines ${start}-${endLine} of ${total}; read on with start_line=${endLine + 1}]` : "";
+		return `${headerPrefix}lines ${start}-${endLine} of ${total}:\n${kept.join("\n")}${footer}`;
+	};
+	// Include the continuation footer in overhead even when the original slice reached EOF.
+	const worstFooterLen = `\n[lines ${start}-${total} of ${total}; read on with start_line=${total + 1}]`.length;
+	const overhead = `${headerPrefix}lines ${start}-${total} of ${total}:\n`.length + worstFooterLen;
+	let used = overhead;
+	let count = 0;
+	for (const line of bodyLines) {
+		const add = (count > 0 ? 1 : 0) + line.length;
+		if (used + add > maxChars) break;
+		used += add;
+		count++;
+	}
+	while (count > 0) {
+		const actualEnd = start + count - 1;
+		const fitted = build(actualEnd, bodyLines.slice(0, count));
+		if (fitted.length <= maxChars) {
+			return { text: fitted, range: { start, end: actualEnd, total }, truncated: false };
+		}
+		count--;
+	}
+	return { text: truncate(slice.text, maxChars), truncated: true };
 }
 
 const MAX_HISTORY_DEEPENS = 3;
@@ -164,36 +275,35 @@ export class RepoView {
 		return `${sub.path} is a git submodule (pinned at ${sub.sha.slice(0, 12)}) that is not available in the local clone, so its files cannot be read. Reason from how the parent repo uses its API instead, and say so if it limits a conclusion.`;
 	}
 
-	/** File content at a side, as numbered lines. */
-	async readFile(rawPath: string, side: Side, start = 1, end?: number): Promise<string> {
+	/** File content at a side, as numbered lines with structured line-range metadata. */
+	async readFileSlice(rawPath: string, side: Side, start = 1, end?: number): Promise<FileSlice> {
 		const path = normalizePath(rawPath);
 		if (hasGitPathComponent(path)) throw new Error(`refusing to read ${path}: .git paths are not allowed`);
 		const rev = this.sha(side);
 		const sub = await this.submoduleFor(rev, path);
 		let text: string;
 		if (sub && path !== sub.path) {
-			if (!sub.repo) return RepoView.unavailable(sub);
+			if (!sub.repo) return { text: RepoView.unavailable(sub), truncated: false };
 			const res = await gitRaw(sub.repo, ["show", `${sub.sha}:${path.slice(sub.path.length + 1)}`]);
-			if (res.code !== 0) return `No file ${path} at ${side} (${rev.slice(0, 12)}).`;
+			if (res.code !== 0) return { text: `No file ${path} at ${side} (${rev.slice(0, 12)}).`, truncated: false };
 			text = res.stdout;
 		} else {
 			const res = await gitRaw(this.repoPath, ["show", `${rev}:${path}`]);
-			if (res.code !== 0) return `No file ${path} at ${side} (${rev.slice(0, 12)}). Use find_files to locate it.`;
+			if (res.code !== 0) {
+				return {
+					text: `No file ${path} at ${side} (${rev.slice(0, 12)}). Use find_files to locate it.`,
+					truncated: false,
+				};
+			}
 			text = res.stdout;
-			if (text.startsWith(`tree ${rev}:`)) return `${path} is a directory; use list_dir.`;
+			if (text.startsWith(`tree ${rev}:`)) return { text: `${path} is a directory; use list_dir.`, truncated: false };
 		}
-		const lines = text.split("\n");
-		if (lines.at(-1) === "") lines.pop();
-		const first = Math.max(1, start);
-		const last = Math.min(lines.length, end ?? first + 299, first + MAX_READ_LINES - 1);
-		if (first > lines.length) return `${path} has only ${lines.length} lines.`;
-		const width = String(last).length;
-		const body = lines
-			.slice(first - 1, last)
-			.map((l, i) => `${String(first + i).padStart(width)}  ${l}`)
-			.join("\n");
-		const more = last < lines.length ? `\n[lines ${first}-${last} of ${lines.length}; read on with start_line=${last + 1}]` : "";
-		return truncate(`${path} @ ${side} (${rev.slice(0, 12)}), lines ${first}-${last} of ${lines.length}:\n${body}${more}`);
+		return formatFileSlice({ path, side, rev, content: text, start, end });
+	}
+
+	/** File content at a side, as numbered lines. */
+	async readFile(rawPath: string, side: Side, start = 1, end?: number): Promise<string> {
+		return (await this.readFileSlice(rawPath, side, start, end)).text;
 	}
 
 	async grep(

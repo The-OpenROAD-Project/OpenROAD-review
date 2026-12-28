@@ -284,7 +284,9 @@ const NUDGES = 2;
 export function piToolsText(opts: { allowExec: boolean; hasSkills: boolean }): string {
 	const baseTools = [
 		"`read_file`",
+		"`read_files`",
 		"`grep`",
+		"`batch_grep`",
 		"`find_files`",
 		"`list_dir`",
 		"`pr_diff`",
@@ -298,7 +300,7 @@ export function piToolsText(opts: { allowExec: boolean; hasSkills: boolean }): s
 	const execGuidance = opts.allowExec
 		? "You also have `run_command`, `write_file`, and `edit_file` inside an isolated checkout of `head`. Use them ONLY when static code reading cannot settle a concrete question (e.g. running a small targeted test or quick reproducer). Many projects have slow builds and test suites — do NOT run full builds or broad test suites unless clearly fast and necessary."
 		: "You cannot build, run, edit, or access the network.";
-	return `You inspect the full checked-out branch at \`head\` (default) and compare against \`base\` (before the change). Tools: ${baseTools}. ${execGuidance} Batch independent tool calls in one turn. Read 150-300 line windows, not 20 lines at a time.`;
+	return `You inspect the full checked-out branch at \`head\` (default) and compare against \`base\` (before the change). Tools: ${baseTools}. ${execGuidance} Prefer \`read_files\` and \`batch_grep\` to batch independent reads and searches in one call. Read whole files up to 800 lines instead of small slices.`;
 }
 
 export const PI_TOOLS_TEXT = piToolsText({ allowExec: false, hasSkills: false });

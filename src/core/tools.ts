@@ -10,8 +10,47 @@ import { defineTool, type ToolDefinition } from "@earendil-works/pi-coding-agent
 import { type Static, type TSchema, Type } from "typebox";
 import { Value } from "typebox/value";
 import type { RepoSkill } from "../source/repo-context.ts";
-import type { Side } from "../source/repo-view.ts";
+import { type FileSlice, fitFileSlice, MAX_READ_LINES, normalizePath, type Side, truncate } from "../source/repo-view.ts";
 import { DEFAULT_CMD_TIMEOUT_MS, MAX_CMD_TIMEOUT_MS, type Workspace } from "../source/workspace.ts";
+
+const MAX_BATCH_OUTPUT_CHARS = 60_000;
+
+interface SeenRead {
+	start: number;
+	end: number;
+	total: number;
+}
+
+/**
+ * Water-filling budget allocator: items that fit within the current fair share
+ * keep their full length, and unused budget redistributes to larger items.
+ */
+function allocateBatchBudgets(lengths: number[], totalBudget: number): number[] {
+	const n = lengths.length;
+	if (n === 0) return [];
+	const budgets = new Array<number>(n).fill(0);
+	const remaining = new Set<number>(lengths.map((_, i) => i));
+	let budgetLeft = Math.max(n, totalBudget);
+
+	while (remaining.size > 0) {
+		const share = Math.floor(budgetLeft / remaining.size);
+		let settledAny = false;
+		for (const i of [...remaining]) {
+			if (lengths[i]! <= share) {
+				budgets[i] = lengths[i]!;
+				budgetLeft -= lengths[i]!;
+				remaining.delete(i);
+				settledAny = true;
+			}
+		}
+		if (!settledAny) {
+			const even = Math.max(1, Math.floor(budgetLeft / remaining.size));
+			for (const i of remaining) budgets[i] = even;
+			break;
+		}
+	}
+	return budgets;
+}
 
 const SideParam = Type.Optional(
 	Type.Union([Type.Literal("head"), Type.Literal("base")], {
@@ -43,40 +82,178 @@ export interface ToolOptions {
 	allowExec: boolean;
 	skills: RepoSkill[];
 	trustSide: Side;
+	/** Optional registrar receiving a callback to clear the per-session read deduplication cache (e.g. after compaction). */
+	registerReadCacheReset?: (reset: () => void) => void;
 }
 
 export function reviewTools(workspace: Workspace, opts: ToolOptions): ToolDefinition[] {
 	const side = (s?: Side) => s ?? "head";
 	const view = workspace.view;
 
+	const seenReads = new Map<string, SeenRead[]>();
+	let headEpoch = 0;
+	opts.registerReadCacheReset?.(() => {
+		seenReads.clear();
+		headEpoch++;
+	});
+
+	function invalidateHeadReads(): void {
+		headEpoch++;
+		for (const k of [...seenReads.keys()]) {
+			if (k.startsWith("head:")) seenReads.delete(k);
+		}
+	}
+
+	function recordRead(key: string, entry: SeenRead, capturedEpoch: number): void {
+		if (key.startsWith("head:") && capturedEpoch !== headEpoch) return;
+		const list = seenReads.get(key) ?? [];
+		list.push(entry);
+		seenReads.set(key, list);
+	}
+
+	async function prepareRead(p: {
+		path: string;
+		start_line?: number;
+		end_line?: number;
+		side?: Side;
+		force?: boolean;
+	}): Promise<{ slice: FileSlice; key?: string; epoch: number }> {
+		const targetSide = side(p.side);
+		const rel = normalizePath(p.path);
+		const key = `${targetSide}:${rel}`;
+		const reqStart = Math.max(1, p.start_line ?? 1);
+		const capturedEpoch = headEpoch;
+		if (!p.force) {
+			const prior = seenReads.get(key);
+			if (prior) {
+				const cover = prior.find((r) => {
+					if (reqStart > r.total) return false;
+					if (p.end_line !== undefined && p.end_line < reqStart) return false;
+					const effectiveEnd = Math.min(
+						p.end_line ?? Number.POSITIVE_INFINITY,
+						reqStart + MAX_READ_LINES - 1,
+						r.total,
+					);
+					return r.start <= reqStart && r.end >= effectiveEnd;
+				});
+				if (cover) {
+					return {
+						slice: {
+							text: `[already read ${rel} @ ${targetSide} lines ${cover.start}-${cover.end} earlier in this session; refer to the earlier tool output, or pass force=true to re-read]`,
+							truncated: false,
+						},
+						epoch: capturedEpoch,
+					};
+				}
+			}
+		}
+		const slice = await workspace.readFileSlice(p.path, targetSide, reqStart, p.end_line);
+		return { slice, key: slice.range ? key : undefined, epoch: capturedEpoch };
+	}
+
+	const ReadRequestSchema = Type.Object({
+		path: Type.String({ description: "Repo-relative path" }),
+		start_line: Type.Optional(Type.Integer({ minimum: 1 })),
+		end_line: Type.Optional(Type.Integer({ minimum: 1 })),
+		side: SideParam,
+		force: Type.Optional(Type.Boolean({ description: "Re-read even if this range was already read earlier in this session." })),
+	});
+
+	const GrepQuerySchema = Type.Object({
+		pattern: Type.String(),
+		path_glob: Type.Optional(Type.String()),
+		fixed_string: Type.Optional(Type.Boolean()),
+		ignore_case: Type.Optional(Type.Boolean()),
+		context: Type.Optional(Type.Integer({ minimum: 0, maximum: 5 })),
+		max_results: Type.Optional(Type.Integer({ minimum: 1, maximum: 500 })),
+		side: SideParam,
+	});
+
 	const tools: ToolDefinition[] = [
 		defineTool({
 			name: "read_file",
 			label: "Read file",
 			description:
-				"Read a file at head (checked-out branch) or base with line numbers. Read 150-300 line windows; batch several reads in one turn.",
+				"Read a file at head (checked-out branch) or base with line numbers. Whole files up to 800 lines can be read at once; prefer `read_files` when reading multiple files or ranges.",
+			parameters: ReadRequestSchema,
+			execute: async (_id, p) => {
+				const res = await prepareRead(p);
+				if (res.key && res.slice.range && !res.slice.truncated) {
+					recordRead(res.key, res.slice.range, res.epoch);
+				}
+				return text(res.slice.text);
+			},
+		}),
+		defineTool({
+			name: "read_files",
+			label: "Read multiple files",
+			description:
+				"Read up to 20 files or line ranges in a single parallel tool call (up to 800 lines per request, sharing a 60,000-char response budget). Prefer this over multiple separate `read_file` calls.",
 			parameters: Type.Object({
-				path: Type.String({ description: "Repo-relative path" }),
-				start_line: Type.Optional(Type.Integer({ minimum: 1 })),
-				end_line: Type.Optional(Type.Integer({ minimum: 1 })),
-				side: SideParam,
+				requests: Type.Array(ReadRequestSchema, { minItems: 1, maxItems: 20 }),
 			}),
-			execute: async (_id, p) => text(await workspace.readFile(p.path, side(p.side), p.start_line ?? 1, p.end_line)),
+			execute: async (_id, p) => {
+				const sep = "\n\n---\n\n";
+				// Deduplicate identical requests within one batch so duplicates do not shrink sibling shares.
+				const unique: typeof p.requests = [];
+				const seenInBatch = new Set<string>();
+				for (const req of p.requests) {
+					let normPath = req.path;
+					try {
+						normPath = normalizePath(req.path);
+					} catch {
+						// Invalid path handled per-item below.
+					}
+					const sig = `${side(req.side)}:${normPath}:${req.start_line ?? ""}:${req.end_line ?? ""}:${Boolean(req.force)}`;
+					if (seenInBatch.has(sig)) continue;
+					seenInBatch.add(sig);
+					unique.push(req);
+				}
+
+				const settled = await Promise.all(
+					unique.map(async (req) => {
+						try {
+							return await prepareRead(req);
+						} catch (err) {
+							return {
+								slice: {
+									text: `read_files error for ${req.path}: ${err instanceof Error ? err.message : String(err)}`,
+									truncated: false,
+								},
+								epoch: headEpoch,
+							};
+						}
+					}),
+				);
+
+				const sepBudget = Math.max(0, settled.length - 1) * sep.length;
+				const truncateMargin = settled.length * 90;
+				const budgets = allocateBatchBudgets(
+					settled.map((s) => s.slice.text.length),
+					Math.max(settled.length, MAX_BATCH_OUTPUT_CHARS - sepBudget - truncateMargin),
+				);
+				const fitted = settled.map((item, i) => ({
+					...item,
+					slice: fitFileSlice(item.slice, budgets[i]!),
+				}));
+				const joined = fitted.map((item) => item.slice.text).join(sep);
+				const output = truncate(joined, MAX_BATCH_OUTPUT_CHARS);
+				if (output === joined) {
+					for (const item of fitted) {
+						if (item.key && item.slice.range && !item.slice.truncated) {
+							recordRead(item.key, item.slice.range, item.epoch);
+						}
+					}
+				}
+				return text(output);
+			},
 		}),
 		defineTool({
 			name: "grep",
 			label: "Grep",
 			description:
-				"Search file contents at head or base (git grep, extended regex). Use path_glob to scope. Returns path:line:text.",
-			parameters: Type.Object({
-				pattern: Type.String(),
-				path_glob: Type.Optional(Type.String()),
-				fixed_string: Type.Optional(Type.Boolean()),
-				ignore_case: Type.Optional(Type.Boolean()),
-				context: Type.Optional(Type.Integer({ minimum: 0, maximum: 5 })),
-				max_results: Type.Optional(Type.Integer({ minimum: 1, maximum: 500 })),
-				side: SideParam,
-			}),
+				"Search file contents at head or base (git grep, extended regex). Use path_glob to scope. Returns path:line:text. Prefer `batch_grep` when running several searches.",
+			parameters: GrepQuerySchema,
 			execute: async (_id, p) =>
 				text(
 					await view.grep(p.pattern, side(p.side), {
@@ -87,6 +264,42 @@ export function reviewTools(workspace: Workspace, opts: ToolOptions): ToolDefini
 						maxResults: p.max_results,
 					}),
 				),
+		}),
+		defineTool({
+			name: "batch_grep",
+			label: "Batch grep",
+			description:
+				"Run up to 10 `grep` queries in parallel in a single tool call. Prefer this over sequential `grep` calls.",
+			parameters: Type.Object({
+				queries: Type.Array(GrepQuerySchema, { minItems: 1, maxItems: 10 }),
+			}),
+			execute: async (_id, p) => {
+				const raw = await Promise.all(
+					p.queries.map(async (q) => {
+						const targetSide = side(q.side);
+						const header = `### grep /${q.pattern}/ @ ${targetSide}${q.path_glob ? ` (${q.path_glob})` : ""}`;
+						try {
+							const out = await view.grep(q.pattern, targetSide, {
+								pathGlob: q.path_glob,
+								fixed: q.fixed_string,
+								ignoreCase: q.ignore_case,
+								context: q.context,
+								maxResults: q.max_results,
+							});
+							return { header, body: out };
+						} catch (err) {
+							return { header, body: `grep error: ${err instanceof Error ? err.message : String(err)}` };
+						}
+					}),
+				);
+				const headerOverhead = raw.reduce((n, r) => n + r.header.length + 3, 0) + raw.length * 90;
+				const budgets = allocateBatchBudgets(
+					raw.map((r) => r.body.length),
+					Math.max(raw.length, MAX_BATCH_OUTPUT_CHARS - headerOverhead),
+				);
+				const results = raw.map((r, i) => `${r.header}\n${truncate(r.body, budgets[i]!)}`);
+				return text(truncate(results.join("\n\n"), MAX_BATCH_OUTPUT_CHARS));
+			},
 		}),
 		defineTool({
 			name: "find_files",
@@ -174,6 +387,7 @@ export function reviewTools(workspace: Workspace, opts: ToolOptions): ToolDefini
 			defineTool({
 				name: "run_command",
 				label: "Run command",
+				executionMode: "sequential",
 				description:
 					"Run a shell command inside the isolated checkout. Use ONLY when static code reading cannot resolve a concrete question. Avoid slow full builds or broad test suites; prefer targeted checks or small reproducers.",
 				parameters: Type.Object({
@@ -186,17 +400,24 @@ export function reviewTools(workspace: Workspace, opts: ToolOptions): ToolDefini
 						}),
 					),
 				}),
-				execute: async (_id, p) =>
-					text(
-						await workspace.runCommand(
-							p.command,
-							p.timeout_seconds ? p.timeout_seconds * 1000 : DEFAULT_CMD_TIMEOUT_MS,
-						),
-					),
+				execute: async (_id, p) => {
+					try {
+						return text(
+							await workspace.runCommand(
+								p.command,
+								p.timeout_seconds ? p.timeout_seconds * 1000 : DEFAULT_CMD_TIMEOUT_MS,
+							),
+						);
+					} finally {
+						// Shell commands can modify or create files inside the checkout.
+						invalidateHeadReads();
+					}
+				},
 			}) as ToolDefinition,
 			defineTool({
 				name: "write_file",
 				label: "Write file",
+				executionMode: "sequential",
 				description:
 					"Write a temporary file (e.g. a small reproducer test) inside the isolated checkout. Use ONLY when needed to verify a suspected bug.",
 				parameters: Type.Object({
@@ -205,7 +426,10 @@ export function reviewTools(workspace: Workspace, opts: ToolOptions): ToolDefini
 				}),
 				execute: async (_id, p) => {
 					try {
-						return text(workspace.writeFile(p.path, p.content));
+						const out = workspace.writeFile(p.path, p.content);
+						headEpoch++;
+						seenReads.delete(`head:${normalizePath(p.path)}`);
+						return text(out);
 					} catch (err) {
 						return text(`write_file failed: ${err instanceof Error ? err.message : String(err)}`);
 					}
@@ -214,6 +438,7 @@ export function reviewTools(workspace: Workspace, opts: ToolOptions): ToolDefini
 			defineTool({
 				name: "edit_file",
 				label: "Edit file",
+				executionMode: "sequential",
 				description:
 					"Replace an exact unique string in a file inside the isolated checkout. Use ONLY when needed to test a hypothesis or reproducer.",
 				parameters: Type.Object({
@@ -223,7 +448,10 @@ export function reviewTools(workspace: Workspace, opts: ToolOptions): ToolDefini
 				}),
 				execute: async (_id, p) => {
 					try {
-						return text(workspace.editFile(p.path, p.old_string, p.new_string));
+						const out = workspace.editFile(p.path, p.old_string, p.new_string);
+						headEpoch++;
+						seenReads.delete(`head:${normalizePath(p.path)}`);
+						return text(out);
 					} catch (err) {
 						return text(`edit_file failed: ${err instanceof Error ? err.message : String(err)}`);
 					}
