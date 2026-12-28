@@ -1,7 +1,7 @@
 /**
  * The tools the solo review agent gets:
  * - Default (`read-only`): workspace & git inspection tools plus `read_skill`
- *   (when the repo has skills) and `submit`. No shell, no write, no network.
+ *   (when on-demand skills remain) and `submit`. No shell, no write, no network.
  * - Opt-in local mode (`--allow-exec`): adds `run_command`, `write_file`, and
  *   `edit_file` rooted in the isolated branch checkout (not OS-sandboxed;
  *   never use on untrusted PRs). Hard-blocked in CI.

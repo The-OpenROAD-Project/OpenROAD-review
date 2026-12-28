@@ -27,6 +27,14 @@ const SKILL_PATH_PATTERNS = [
 
 const MAX_DOC_CHARS = 20_000;
 const MAX_TOTAL_DOC_CHARS = 50_000;
+const MAX_INLINED_SKILL_CHARS = 20_000;
+
+/** General PR review skills auto-inlined from the trusted revision to save a Turn-1 read_skill call. */
+export const AUTO_INLINE_SKILL_NAMES: ReadonlySet<string> = new Set(["review-pr", "pr-review", "code-review"]);
+
+export function isAutoInlineSkill(skill: Pick<RepoSkill, "name">): boolean {
+	return AUTO_INLINE_SKILL_NAMES.has(skill.name.toLowerCase());
+}
 
 export interface RepoDoc {
 	path: string;
@@ -140,7 +148,58 @@ export async function discoverRepoContext(view: RepoView, trustSide: Side = "bas
 	return { trustSide, docs, skills };
 }
 
-/** Formats discovered root docs and the skill catalog for the reviewer's system prompt. */
+export interface InlinedSkill {
+	skill: RepoSkill;
+	section: string;
+}
+
+const MAX_INLINED_SKILL_REFS = 40;
+
+function formatInlinedSkillSection(skill: RepoSkill, trustSide: Side): string {
+	let extra = "";
+	if (skill.extraFiles.length > 0) {
+		const shown = skill.extraFiles.slice(0, MAX_INLINED_SKILL_REFS);
+		const omitted = skill.extraFiles.length - shown.length;
+		const omittedNote =
+			omitted > 0
+				? `\n- ... (${omitted} more files; list the skill directory with \`list_dir\` \`side="${trustSide}"\`)`
+				: "";
+		extra = `\n\nReference files in this skill (read with \`read_file\` \`side="${trustSide}"\`):\n${shown.map((f) => `- ${f}`).join("\n")}${omittedNote}`;
+	}
+	return `## Skill: ${skill.name} (${skill.path})\n\n${skill.body}${extra}`;
+}
+
+/**
+ * Partitions discovered skills into those pre-inlined whole within
+ * `MAX_INLINED_SKILL_CHARS` (counting body and rendered reference paths) and
+ * those kept on-demand for `read_skill`. Any auto-inline skill that does not
+ * fit whole stays available on demand so checklists are never truncated.
+ */
+export function partitionRepoSkills(
+	skills: RepoSkill[],
+	trustSide: Side,
+	budgetChars = MAX_INLINED_SKILL_CHARS,
+): { inlined: InlinedSkill[]; onDemand: RepoSkill[] } {
+	const inlined: InlinedSkill[] = [];
+	const onDemand: RepoSkill[] = [];
+	let remaining = budgetChars;
+	for (const s of skills) {
+		if (!isAutoInlineSkill(s)) {
+			onDemand.push(s);
+			continue;
+		}
+		const section = formatInlinedSkillSection(s, trustSide);
+		if (section.length > remaining) {
+			onDemand.push(s);
+			continue;
+		}
+		remaining -= section.length;
+		inlined.push({ skill: s, section });
+	}
+	return { inlined, onDemand };
+}
+
+/** Formats discovered root docs, pre-inlined review skills, and on-demand skills for the system prompt. */
 export function formatRepoContext(ctx: RepoContext): string {
 	const parts: string[] = [];
 	if (ctx.docs.length > 0) {
@@ -149,11 +208,19 @@ export function formatRepoContext(ctx: RepoContext): string {
 			...ctx.docs.map((d) => `## ${d.path}\n\n${d.content}`),
 		);
 	}
-	if (ctx.skills.length > 0) {
-		const lines = ctx.skills.map((s) => `- \`${s.name}\` (${s.path}): ${s.description}`);
+	const { inlined, onDemand } = partitionRepoSkills(ctx.skills, ctx.trustSide);
+	if (inlined.length > 0) {
+		parts.push(
+			`# Pre-loaded review skills (from ${ctx.trustSide})`,
+			"These review skills are already loaded below. Follow them directly.",
+			...inlined.map((entry) => entry.section),
+		);
+	}
+	if (onDemand.length > 0) {
+		const lines = onDemand.map((s) => `- \`${s.name}\` (${s.path}): ${s.description}`);
 		parts.push(
 			`# Repository skills (from ${ctx.trustSide})`,
-			"This repository ships agent skills. If any skill covers code review (e.g. `review-pr`) or a subsystem touched by this change, call `read_skill` to load its instructions before finalizing your review.",
+			"This repository ships additional skills. If any skill covers a subsystem or checklist relevant to this change, call `read_skill` to load its instructions before finalizing your review.",
 			lines.join("\n"),
 		);
 	}

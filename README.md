@@ -41,12 +41,17 @@ bundled benchmark (`bench/openroad/`) measures recall on a larger set.
    are untouched. In CI, `--checkout <dir>` points it at an existing checkout.
 2. **Your repository's guidance, from the base commit.** `AGENTS.md`,
    `CLAUDE.md`, `REVIEW.md` and `.github/copilot-instructions.md` are added to
-   the prompt; skills in `.agents/skills/`, `.claude/skills/` and `skills/` are
-   available through `read_skill`. They are read from `base`, so a pull request
-   cannot rewrite its own review instructions.
-3. **One reviewer.** A single agent session reads the diff and the codebase,
-   checks the goal, the implementation and the execution flow, and submits
-   only findings it has verified against the code.
+   the prompt. Auto-applicable review skills (`review-pr`, `pr-review`,
+   `code-review`) are pre-inlined, and additional skills in `.agents/skills/`,
+   `.claude/skills/` and `skills/` are available through `read_skill`. They are
+   read from `base`, so a pull request cannot rewrite its own review
+   instructions.
+3. **One reviewer with Turn-0 context.** Before the first turn, a local
+   sub-second pass expands bounded function context around changed hunks and
+   pre-computes caller locations for modified symbols. A single agent session
+   then reads the diff and the codebase, checks the goal, the implementation and
+   the execution flow, and submits only findings it has verified against the
+   code.
 4. **A merge assessment.** Each review opens with an advisory call:
    `auto-merge` (safe to merge once CI passes, e.g. a tests-only change) or
    `human-review`, with a risk level and a short rationale. A `human-review`

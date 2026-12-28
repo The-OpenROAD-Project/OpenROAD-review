@@ -6,6 +6,8 @@ export interface GitResult {
 	stdout: string;
 	stderr: string;
 	code: number;
+	/** True when stdout was stopped at `maxOutputBytes`. */
+	truncated?: boolean;
 }
 
 export interface ShallowDeepenTarget {
@@ -22,24 +24,73 @@ export class GitError extends Error {
 	}
 }
 
-export async function gitRaw(
-	cwd: string,
-	args: string[],
-	extraEnv?: Record<string, string>,
-): Promise<GitResult> {
-	const proc = Bun.spawn(["git", "-c", "core.quotepath=off", ...args], {
+export interface GitRawOptions {
+	extraEnv?: Record<string, string>;
+	timeoutMs?: number;
+	maxOutputBytes?: number;
+}
+
+async function readLimited(stream: ReadableStream<Uint8Array>, maxBytes?: number, onLimit?: () => void): Promise<string> {
+	if (maxBytes === undefined) return new Response(stream).text();
+	const reader = stream.getReader();
+	const decoder = new TextDecoder();
+	let out = "";
+	let total = 0;
+	try {
+		while (true) {
+			const { value, done } = await reader.read();
+			if (done) break;
+			if (!value) continue;
+			if (total + value.byteLength > maxBytes) {
+				const keep = Math.max(0, maxBytes - total);
+				if (keep > 0) out += decoder.decode(value.subarray(0, keep), { stream: false });
+				onLimit?.();
+				await reader.cancel().catch(() => {});
+				break;
+			}
+			total += value.byteLength;
+			out += decoder.decode(value, { stream: true });
+		}
+		out += decoder.decode();
+	} catch {
+		// Stream cancelled after hitting maxBytes or timeout.
+	}
+	return out;
+}
+
+export async function gitRaw(cwd: string, args: string[], opts?: GitRawOptions): Promise<GitResult> {
+	const timeoutMs = opts?.timeoutMs;
+	if (timeoutMs !== undefined && timeoutMs <= 0) return { stdout: "", stderr: "timed out", code: 124 };
+	const proc = Bun.spawn(["git", "-c", "core.quotepath=off", "-c", "color.ui=false", ...args], {
 		cwd,
 		stdout: "pipe",
 		stderr: "pipe",
 		stdin: "ignore",
-		env: { ...process.env, ...extraEnv, GIT_TERMINAL_PROMPT: "0", LC_ALL: "C" },
+		env: { ...process.env, ...opts?.extraEnv, GIT_TERMINAL_PROMPT: "0", LC_ALL: "C" },
 	});
-	const [stdout, stderr, code] = await Promise.all([
-		new Response(proc.stdout).text(),
-		new Response(proc.stderr).text(),
-		proc.exited,
-	]);
-	return { stdout, stderr, code };
+	let timedOut = false;
+	let capped = false;
+	const timer =
+		timeoutMs !== undefined
+			? setTimeout(() => {
+					timedOut = true;
+					proc.kill();
+				}, timeoutMs)
+			: undefined;
+	try {
+		const [stdout, stderr, code] = await Promise.all([
+			readLimited(proc.stdout, opts?.maxOutputBytes, () => {
+				capped = true;
+				proc.kill();
+			}),
+			new Response(proc.stderr).text(),
+			proc.exited,
+		]);
+		if (timedOut) return { stdout: "", stderr: "timed out", code: 124 };
+		return { stdout, stderr, code: capped ? 0 : code, ...(capped ? { truncated: true } : {}) };
+	} finally {
+		if (timer !== undefined) clearTimeout(timer);
+	}
 }
 
 /**
@@ -83,7 +134,7 @@ export function gitFetchAuthEnv(url: string, env: NodeJS.ProcessEnv = process.en
 
 /** Runs git and throws on a non-zero exit. */
 export async function git(cwd: string, args: string[], extraEnv?: Record<string, string>): Promise<string> {
-	const result = await gitRaw(cwd, args, extraEnv);
+	const result = await gitRaw(cwd, args, extraEnv ? { extraEnv } : undefined);
 	if (result.code !== 0) throw new GitError(args, result);
 	return result.stdout;
 }
@@ -119,15 +170,17 @@ export async function deepenShallowHistory(
 	depth: number | "unshallow",
 ): Promise<GitResult> {
 	const depthArg = depth === "unshallow" ? "--unshallow" : `--deepen=${depth}`;
+	const extraEnv = gitFetchAuthEnv(target.remoteUrl);
 	return gitRaw(
 		cwd,
 		["fetch", "--no-tags", "--quiet", depthArg, target.remoteUrl, ...target.refspecs],
-		gitFetchAuthEnv(target.remoteUrl),
+		extraEnv ? { extraEnv } : undefined,
 	);
 }
 
 export async function lsRemoteRef(cwd: string, remoteUrl: string, ref: string): Promise<string | undefined> {
-	const res = await gitRaw(cwd, ["ls-remote", remoteUrl, ref], gitFetchAuthEnv(remoteUrl));
+	const extraEnv = gitFetchAuthEnv(remoteUrl);
+	const res = await gitRaw(cwd, ["ls-remote", remoteUrl, ref], extraEnv ? { extraEnv } : undefined);
 	if (res.code !== 0) return undefined;
 	for (const line of res.stdout.split("\n")) {
 		const [sha, refName] = line.trim().split(/\s+/);
