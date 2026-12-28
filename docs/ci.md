@@ -213,11 +213,13 @@ commit SHA with a version comment, e.g.
 
 ## Reusable workflow (recommended)
 
-`.github/workflows/pr-review.yml` runs a non-cancelling `gate` job first (pre-filtered
-with `contains(github.event.comment.body, '/review')` so leading whitespace and
-blank lines still reach `isReviewCommand`) that executes `src/action/main.ts preflight`
-to verify exact `/review` syntax and write permission before the `review` job
-enters its `cancel-in-progress: true` per-PR concurrency group. The `review` job
+`.github/workflows/pr-review.yml` runs a non-cancelling `gate` job on
+`issue_comment` events (pre-filtered with `contains(github.event.comment.body, '/review')`
+so leading whitespace and blank lines still reach `isReviewCommand`) that executes
+`src/action/main.ts preflight` to verify exact `/review` syntax and write permission
+before the `review` job enters its `cancel-in-progress: true` per-PR concurrency group.
+`pull_request_target`, `pull_request`, and explicit `pr_number` runs skip the `gate` job
+and start `review` directly. The `review` job
 then wraps the composite action and uploads artifacts for `review.md`, `findings.json`
 and the per-stage `transcripts/*.json` (every message, thought summary, tool call and tool
 result). The action runs the CLI with `--trace`, so the job log shows each tool
@@ -260,7 +262,8 @@ comments.
 
 Inputs: `pr_number` (optional string override), `auto_review` (default `true`),
 `app_id`, `model`, `thinking`, `service_tier`, `profile`, `post`, `runs_on`
-(default `ubuntu-latest`). Each review may take 45 minutes, in a 55-minute job. The workflow runs the action
+(default `ubuntu-latest`, used for both the `gate` and `review` jobs). On
+self-hosted runners, superseding a running review needs a second free runner. Each review may take 45 minutes, in a 55-minute job. The workflow runs the action
 from its own commit, so the ref you call it at is the version you get. Secrets:
 `GEMINI_API_KEY`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`,
 `OPENROAD_REVIEW_APP_PRIVATE_KEY` (or `secrets: inherit` within the same

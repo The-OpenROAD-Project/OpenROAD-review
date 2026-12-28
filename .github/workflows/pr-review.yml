@@ -44,7 +44,7 @@ on:
         type: boolean
         default: true
       runs_on:
-        description: Runner label for the review job
+        description: Runner label for the workflow jobs (gate and review)
         required: false
         type: string
         default: ubuntu-latest
@@ -65,12 +65,17 @@ permissions:
 jobs:
   # Check /review and write permission outside the review job's concurrency
   # group so non-command comments and unauthorized users cannot cancel an
-  # in-progress review.
+  # in-progress review. Scoped to issue_comment so pull_request(_target) and
+  # explicit pr_number runs do not pay an extra runner startup.
   gate:
     if: >-
-      inputs.pr_number != '' ||
-      (inputs.auto_review && (github.event_name == 'pull_request_target' || github.event_name == 'pull_request') && !github.event.pull_request.draft) ||
-      (github.event_name == 'issue_comment' && github.event.issue.pull_request && contains(github.event.comment.body, '/review'))
+      inputs.pr_number == '' &&
+      github.event_name == 'issue_comment' &&
+      github.event.action == 'created' &&
+      github.event.issue.pull_request &&
+      github.event.issue.state != 'closed' &&
+      github.event.comment.user.type != 'Bot' &&
+      contains(github.event.comment.body, '/review')
     runs-on: ${{ inputs.runs_on }}
     timeout-minutes: 5
     outputs:
@@ -96,7 +101,7 @@ jobs:
 
       - name: Create GitHub App token
         id: app-token
-        if: ${{ inputs.app_id != '' && github.event_name == 'issue_comment' }}
+        if: ${{ inputs.app_id != '' }}
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           client-id: ${{ inputs.app_id }}
@@ -110,13 +115,16 @@ jobs:
         working-directory: _openroad-review
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token || github.token }}
-          INPUT_PR_NUMBER: ${{ inputs.pr_number }}
-          INPUT_AUTO_REVIEW: ${{ inputs.auto_review }}
-        run: bun src/action/main.ts preflight
+        run: bun --no-install src/action/main.ts preflight
 
   review:
     needs: gate
-    if: needs.gate.outputs.run == 'true'
+    if: >-
+      !failure() && !cancelled() && (
+        inputs.pr_number != '' ||
+        (inputs.auto_review && (github.event_name == 'pull_request_target' || github.event_name == 'pull_request') && contains(fromJSON('["opened","reopened","ready_for_review"]'), github.event.action) && !github.event.pull_request.draft) ||
+        (needs.gate.result == 'success' && needs.gate.outputs.run == 'true')
+      )
     concurrency:
       group: openroad-review-${{ github.repository }}-${{ inputs.pr_number || github.event.pull_request.number || github.event.issue.number }}
       cancel-in-progress: true

@@ -661,7 +661,7 @@ describe("runPreflight", () => {
 		expect(calls).toEqual([]);
 	});
 
-	test("CLI preflight subcommand runs without node_modules dependencies", () => {
+	test("CLI preflight subcommand runs without node_modules and ignores ambient INPUT_PR_NUMBER", () => {
 		const dir = mkdtempSync(join(tmpdir(), "or-preflight-cli-"));
 		try {
 			const eventPath = join(dir, "event.json");
@@ -673,15 +673,17 @@ describe("runPreflight", () => {
 			for (const f of ["main.ts", "gate.ts", "github.ts"]) {
 				writeFileSync(join(srcDir, f), readFileSync(join(import.meta.dir, "../src/action", f)));
 			}
-			const proc = Bun.spawnSync([process.execPath, join(srcDir, "main.ts"), "preflight"], {
+			const proc = Bun.spawnSync([process.execPath, "--no-install", join(srcDir, "main.ts"), "preflight"], {
 				cwd: dir,
 				env: {
-					...process.env,
+					PATH: process.env.PATH ?? "",
 					GITHUB_REPOSITORY: "org/repo",
 					GITHUB_EVENT_NAME: "issue_comment",
 					GITHUB_EVENT_PATH: eventPath,
 					GITHUB_OUTPUT: outputPath,
-					INPUT_AUTO_REVIEW: "false",
+					// Ambient runner env var must not bypass comment syntax validation in preflight.
+					INPUT_PR_NUMBER: "99",
+					GH_TOKEN: "",
 				},
 				stdout: "pipe",
 				stderr: "pipe",

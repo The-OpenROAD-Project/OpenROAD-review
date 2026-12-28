@@ -1,4 +1,4 @@
-/** Checks the parts of the timeout that live in YAML: the review step's script and the job limits. */
+/** Checks workflow and action YAML invariants: job gating conditions, concurrency ordering, and timeout limits. */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -49,6 +49,69 @@ describe("job limits leave time to post the timeout notice", () => {
 	});
 });
 
+/** Evaluates a GitHub Actions job `if:` expression against a mock workflow context. */
+function evalActionsIf(
+	expr: string,
+	ctx: {
+		inputs?: { pr_number?: string; auto_review?: boolean };
+		github?: {
+			event_name?: string;
+			event?: {
+				action?: string;
+				pull_request?: { draft?: boolean };
+				issue?: { pull_request?: unknown; state?: string };
+				comment?: { body?: string; user?: { type?: string } };
+			};
+		};
+		needs?: { gate?: { result: "success" | "failure" | "cancelled" | "skipped"; outputs?: { run?: string } } };
+	},
+): boolean {
+	const gateResult = ctx.needs?.gate?.result ?? "skipped";
+	const hasStatusFn = /\b(?:always|success|failure|cancelled)\s*\(/.test(expr);
+	// GitHub Actions implicitly wraps `if:` in `success()` when no status-check function is used.
+	if (ctx.needs && !hasStatusFn && gateResult !== "success") return false;
+
+	const contains = (haystack: unknown, needle: unknown): boolean => {
+		if (Array.isArray(haystack)) {
+			return haystack.some((item) => String(item).toLowerCase() === String(needle).toLowerCase());
+		}
+		return String(haystack ?? "").toLowerCase().includes(String(needle ?? "").toLowerCase());
+	};
+	const fromJSON = (s: string) => JSON.parse(s);
+	const failure = () => gateResult === "failure";
+	const cancelled = () => gateResult === "cancelled";
+	const success = () => gateResult === "success";
+	const always = () => true;
+
+	const safeGithub = {
+		event_name: ctx.github?.event_name ?? "",
+		event: {
+			action: ctx.github?.event?.action ?? "",
+			pull_request: ctx.github?.event?.pull_request ?? {},
+			issue: ctx.github?.event?.issue ?? {},
+			comment: {
+				body: ctx.github?.event?.comment?.body ?? "",
+				user: ctx.github?.event?.comment?.user ?? {},
+			},
+		},
+	};
+	const safeInputs = { pr_number: "", auto_review: true, ...ctx.inputs };
+	const safeNeeds = { gate: { result: gateResult, outputs: { run: "", ...ctx.needs?.gate?.outputs } } };
+	const fn = new Function(
+		"inputs",
+		"github",
+		"needs",
+		"contains",
+		"fromJSON",
+		"failure",
+		"cancelled",
+		"success",
+		"always",
+		`return Boolean(${expr});`,
+	);
+	return fn(safeInputs, safeGithub, safeNeeds, contains, fromJSON, failure, cancelled, success, always) as boolean;
+}
+
 describe("workflows gate /review before cancelling an in-progress review", () => {
 	test.each([".github/workflows/pr-review.yml", ".github/workflows/review.yml"])("%s", (path) => {
 		const { jobs } = readYaml<{
@@ -67,15 +130,105 @@ describe("workflows gate /review before cancelling an in-progress review", () =>
 			};
 		}>(path);
 		expect(jobs.gate.concurrency).toBeUndefined();
-		expect(jobs.gate.if).toContain("contains(github.event.comment.body, '/review')");
-		expect(jobs.gate.if).not.toContain("startsWith(github.event.comment.body, '/review')");
 		expect(jobs.gate.outputs.run).toBe("${{ steps.preflight.outputs.run }}");
 		const preflight = jobs.gate.steps.find((s) => s.id === "preflight")!;
-		expect(preflight.run).toBe("bun src/action/main.ts preflight");
+		expect(preflight.run).toBe("bun --no-install src/action/main.ts preflight");
 		expect(jobs.gate.steps.some((s) => s.run?.includes("bun install"))).toBe(false);
 		expect(jobs.review.needs).toBe("gate");
-		expect(jobs.review.if).toBe("needs.gate.outputs.run == 'true'");
 		expect(jobs.review.concurrency["cancel-in-progress"]).toBe(true);
+
+		const commentCtx = (
+			body: string,
+			overrides?: { state?: string; userType?: string; action?: string; pr?: unknown; prNumber?: string },
+		) => ({
+			inputs: { pr_number: overrides?.prNumber ?? "", auto_review: true },
+			github: {
+				event_name: "issue_comment",
+				event: {
+					action: overrides?.action ?? "created",
+					issue: { pull_request: overrides?.pr === undefined ? {} : overrides.pr, state: overrides?.state ?? "open" },
+					comment: { body, user: { type: overrides?.userType ?? "User" } },
+				},
+			},
+		});
+
+		if (path === ".github/workflows/pr-review.yml") {
+			const prCtx = (action: string, draft = false, autoReview = true, eventName = "pull_request_target") => ({
+				inputs: { pr_number: "", auto_review: autoReview },
+				github: {
+					event_name: eventName,
+					event: { action, pull_request: { draft } },
+				},
+			});
+
+			// Gate runs only for open PR human created comments containing /review when pr_number is empty.
+			expect(evalActionsIf(jobs.gate.if, commentCtx("  /REVIEW"))).toBe(true);
+			expect(evalActionsIf(jobs.gate.if, commentCtx("/reviewing"))).toBe(true);
+			expect(evalActionsIf(jobs.gate.if, commentCtx("lgtm"))).toBe(false);
+			expect(evalActionsIf(jobs.gate.if, commentCtx("/review", { action: "edited" }))).toBe(false);
+			expect(evalActionsIf(jobs.gate.if, commentCtx("/review", { pr: null }))).toBe(false);
+			expect(evalActionsIf(jobs.gate.if, commentCtx("/review", { state: "closed" }))).toBe(false);
+			expect(evalActionsIf(jobs.gate.if, commentCtx("/review", { userType: "Bot" }))).toBe(false);
+			expect(evalActionsIf(jobs.gate.if, commentCtx("/review", { prNumber: "42" }))).toBe(false);
+			expect(evalActionsIf(jobs.gate.if, prCtx("opened"))).toBe(false);
+			expect(evalActionsIf(jobs.gate.if, { inputs: { pr_number: "42" }, github: { event_name: "workflow_dispatch" } })).toBe(false);
+
+			// Review skips gate cleanly on valid PR/dispatch triggers, blocks synchronize/draft/auto_review=false,
+			// and requires gate success + run=true for issue_comment.
+			expect(evalActionsIf(jobs.review.if, { ...prCtx("opened"), needs: { gate: { result: "skipped" } } })).toBe(true);
+			expect(evalActionsIf(jobs.review.if, { ...prCtx("reopened"), needs: { gate: { result: "skipped" } } })).toBe(true);
+			expect(evalActionsIf(jobs.review.if, { ...prCtx("ready_for_review"), needs: { gate: { result: "skipped" } } })).toBe(true);
+			expect(
+				evalActionsIf(jobs.review.if, {
+					...prCtx("opened", false, true, "pull_request"),
+					needs: { gate: { result: "skipped" } },
+				}),
+			).toBe(true);
+			expect(evalActionsIf(jobs.review.if, { ...prCtx("synchronize"), needs: { gate: { result: "skipped" } } })).toBe(false);
+			expect(evalActionsIf(jobs.review.if, { ...prCtx("opened", true), needs: { gate: { result: "skipped" } } })).toBe(false);
+			expect(evalActionsIf(jobs.review.if, { ...prCtx("opened", false, false), needs: { gate: { result: "skipped" } } })).toBe(false);
+			expect(evalActionsIf(jobs.review.if, { ...commentCtx("lgtm"), needs: { gate: { result: "skipped" } } })).toBe(false);
+			expect(
+				evalActionsIf(jobs.review.if, {
+					inputs: { pr_number: "42" },
+					github: { event_name: "workflow_dispatch" },
+					needs: { gate: { result: "skipped" } },
+				}),
+			).toBe(true);
+			expect(
+				evalActionsIf(jobs.review.if, {
+					...commentCtx("/review"),
+					needs: { gate: { result: "success", outputs: { run: "true" } } },
+				}),
+			).toBe(true);
+			expect(
+				evalActionsIf(jobs.review.if, {
+					...commentCtx("/reviewing"),
+					needs: { gate: { result: "success", outputs: { run: "false" } } },
+				}),
+			).toBe(false);
+			expect(
+				evalActionsIf(jobs.review.if, {
+					...commentCtx("/review"),
+					needs: { gate: { result: "failure", outputs: { run: "true" } } },
+				}),
+			).toBe(false);
+			expect(
+				evalActionsIf(jobs.review.if, {
+					...commentCtx("/review"),
+					needs: { gate: { result: "cancelled", outputs: { run: "true" } } },
+				}),
+			).toBe(false);
+		} else {
+			expect(evalActionsIf(jobs.gate.if, commentCtx("\n  /REVIEW"))).toBe(true);
+			expect(evalActionsIf(jobs.gate.if, commentCtx("lgtm"))).toBe(false);
+			expect(evalActionsIf(jobs.gate.if, commentCtx("/review", { pr: null }))).toBe(false);
+			expect(evalActionsIf(jobs.gate.if, commentCtx("/review", { state: "closed" }))).toBe(false);
+			expect(evalActionsIf(jobs.gate.if, commentCtx("/review", { userType: "Bot" }))).toBe(false);
+			expect(evalActionsIf(jobs.review.if, { needs: { gate: { result: "success", outputs: { run: "true" } } } })).toBe(true);
+			expect(evalActionsIf(jobs.review.if, { needs: { gate: { result: "success", outputs: { run: "false" } } } })).toBe(false);
+			expect(evalActionsIf(jobs.review.if, { needs: { gate: { result: "skipped", outputs: { run: "true" } } } })).toBe(false);
+		}
 	});
 });
 

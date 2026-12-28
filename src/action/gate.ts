@@ -213,7 +213,10 @@ function readEventPayload(eventPath: string | undefined): GitHubEventPayload {
 	return JSON.parse(text) as GitHubEventPayload;
 }
 
-async function evaluateGate(opts: RunGateOptions): Promise<{
+async function evaluateGate(
+	opts: RunGateOptions,
+	allowPrOverride = true,
+): Promise<{
 	env: Record<string, string | undefined>;
 	logger: ActionsLogger;
 	gh: GitHubClient;
@@ -233,7 +236,7 @@ async function evaluateGate(opts: RunGateOptions): Promise<{
 		{
 			eventName,
 			payload,
-			inputPrNumber: env.INPUT_PR_NUMBER,
+			inputPrNumber: allowPrOverride ? env.INPUT_PR_NUMBER : "",
 			autoReview,
 		},
 		(username) => {
@@ -247,9 +250,10 @@ async function evaluateGate(opts: RunGateOptions): Promise<{
 /**
  * Side-effect-free trigger check for workflow pre-jobs that run outside the
  * review job's `cancel-in-progress` concurrency group. Only writes `run`.
+ * Ignores ambient `INPUT_PR_NUMBER` so a runner env var cannot bypass comment validation.
  */
 export async function runPreflight(opts: RunGateOptions = {}): Promise<{ run: boolean; reason: string }> {
-	const { env, logger, decision } = await evaluateGate(opts);
+	const { env, logger, decision } = await evaluateGate(opts, false);
 	if (!decision.run) {
 		logger.notice(`OpenROAD-review skipped: ${decision.reason}`);
 		writeGithubOutputs(env.GITHUB_OUTPUT, { run: "false" });

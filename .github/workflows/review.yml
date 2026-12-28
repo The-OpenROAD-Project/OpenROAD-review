@@ -14,7 +14,11 @@ jobs:
   # group so non-command comments and unauthorized users cannot cancel an
   # in-progress review.
   gate:
-    if: github.event.issue.pull_request && contains(github.event.comment.body, '/review')
+    if: >-
+      github.event.issue.pull_request &&
+      github.event.issue.state != 'closed' &&
+      github.event.comment.user.type != 'Bot' &&
+      contains(github.event.comment.body, '/review')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -47,8 +51,7 @@ jobs:
         working-directory: _openroad-review
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token || github.token }}
-          INPUT_AUTO_REVIEW: "false"
-        run: bun src/action/main.ts preflight
+        run: bun --no-install src/action/main.ts preflight
 
   review:
     needs: gate
