@@ -214,11 +214,15 @@ async function reviewWith(
 			? `\n## Hygiene checks\n\nReport every check exactly once in \`hygiene\`, by its id, as \`ok\`, \`flag\` or \`n/a\` with a one-sentence note.\n\n${profile.hygiene}`
 			: "";
 
+	let resetReadCache: (() => void) | undefined;
 	const tools = reviewTools(workspace, {
 		exclude,
 		allowExec,
 		skills: repoCtx.skills,
 		trustSide,
+		registerReadCacheReset: (fn) => {
+			resetReadCache = fn;
+		},
 	});
 
 	const run = await engine.runStage(
@@ -250,7 +254,10 @@ async function reviewWith(
 			model: modelFor(models, "review"),
 			deadline: input.deadline,
 		},
-		input.onEvent,
+		(e) => {
+			if (e.type === "model" && e.event.type === "compaction" && !e.event.error) resetReadCache?.();
+			input.onEvent?.(e);
+		},
 	);
 
 	const usage: StageUsage[] = [run.usage];

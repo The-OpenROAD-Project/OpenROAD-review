@@ -28,9 +28,10 @@ import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { git, revParse, type ShallowDeepenTarget } from "./git.ts";
 import {
+	type FileSlice,
+	formatFileSlice,
 	hasGitPathComponent,
 	MAX_OUTPUT_CHARS,
-	MAX_READ_LINES,
 	normalizePath,
 	RepoView,
 	type Side,
@@ -161,31 +162,25 @@ export class Workspace {
 		return { rel, abs: resolve(this.workDir, rel) };
 	}
 
-	/** Reads a file at `head` (from the checked-out workspace) or `base` (from git objects). */
-	async readFile(rawPath: string, side: Side, start = 1, end?: number): Promise<string> {
+	/** Reads a file slice at `head` (checked-out workspace) or `base` (git objects) with structured line range metadata. */
+	async readFileSlice(rawPath: string, side: Side, start = 1, end?: number): Promise<FileSlice> {
 		const normalized = normalizePath(rawPath);
 		if (hasGitPathComponent(normalized)) throw new Error(`refusing to read ${normalized}: .git paths are not allowed`);
-		if (side === "base") return this.view.readFile(rawPath, "base", start, end);
+		if (side === "base") return this.view.readFileSlice(rawPath, "base", start, end);
 		const { rel, abs } = this.safePath(rawPath);
 		if (!existsSync(abs)) {
 			// Fall back to RepoView for submodules not checked out in the detached worktree.
-			return this.view.readFile(rawPath, "head", start, end);
+			return this.view.readFileSlice(rawPath, "head", start, end);
 		}
 		const st = statSync(abs);
-		if (st.isDirectory()) return `${rel} is a directory; use list_dir.`;
-		const text = readFileSync(abs, "utf8");
-		const lines = text.split("\n");
-		if (lines.at(-1) === "") lines.pop();
-		const first = Math.max(1, start);
-		const last = Math.min(lines.length, end ?? first + 299, first + MAX_READ_LINES - 1);
-		if (first > lines.length) return `${rel} has only ${lines.length} lines.`;
-		const width = String(last).length;
-		const body = lines
-			.slice(first - 1, last)
-			.map((l, i) => `${String(first + i).padStart(width)}  ${l}`)
-			.join("\n");
-		const more = last < lines.length ? `\n[lines ${first}-${last} of ${lines.length}; read on with start_line=${last + 1}]` : "";
-		return truncate(`${rel} @ head (${this.head.slice(0, 12)}), lines ${first}-${last} of ${lines.length}:\n${body}${more}`);
+		if (st.isDirectory()) return { text: `${rel} is a directory; use list_dir.`, truncated: false };
+		const content = readFileSync(abs, "utf8");
+		return formatFileSlice({ path: rel, side: "head", rev: this.head, content, start, end });
+	}
+
+	/** Reads a file at `head` (from the checked-out workspace) or `base` (from git objects). */
+	async readFile(rawPath: string, side: Side, start = 1, end?: number): Promise<string> {
+		return (await this.readFileSlice(rawPath, side, start, end)).text;
 	}
 
 	/** Lists a directory at `head` (from the checked-out workspace) or `base` (from git objects). */
