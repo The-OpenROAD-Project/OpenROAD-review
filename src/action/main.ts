@@ -1,16 +1,22 @@
 #!/usr/bin/env bun
-/** Entrypoint for the composite action helper subcommands: `gate` and `finalize`. */
-import { runFinalize } from "./finalize.ts";
-import { runGate } from "./gate.ts";
+/** Entrypoint for the action helper subcommands: `preflight`, `gate`, and `finalize`. */
+import { runGate, runPreflight } from "./gate.ts";
 import { defaultLogger } from "./github.ts";
 
 async function main(argv: string[]): Promise<number> {
 	const subcommand = argv[0];
+	if (subcommand === "preflight") {
+		await runPreflight();
+		return 0;
+	}
 	if (subcommand === "gate") {
 		await runGate();
 		return 0;
 	}
 	if (subcommand === "finalize") {
+		// Lazy-loaded because finalize.ts pulls in typebox via core/schema.ts,
+		// whereas preflight runs without bun install / node_modules.
+		const { runFinalize } = await import("./finalize.ts");
 		try {
 			await runFinalize();
 		} catch (err) {
@@ -18,7 +24,7 @@ async function main(argv: string[]): Promise<number> {
 		}
 		return 0;
 	}
-	defaultLogger.error(`Usage: bun src/action/main.ts <gate|finalize> (got "${subcommand ?? ""}")`);
+	defaultLogger.error(`Usage: bun src/action/main.ts <preflight|gate|finalize> (got "${subcommand ?? ""}")`);
 	return 1;
 }
 
