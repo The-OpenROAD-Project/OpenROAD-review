@@ -80,11 +80,12 @@ cd /path/to/your/repo && openroad-review 12345
 ### Models
 
 The default is `google/gemini-4-neon`. Any provider supported by
-[pi](https://github.com/earendil-works/pi) works with its API key:
+[pi](https://github.com/earendil-works/pi) works with its API key or Google Cloud credentials:
 
-| Provider | Key | Example |
+| Provider | Credentials | Example |
 |---|---|---|
 | Gemini (default) | `GEMINI_API_KEY` | `--model google/gemini-4-neon` |
+| Google Vertex AI | `GOOGLE_CLOUD_API_KEY`, or a credentials file (`GOOGLE_APPLICATION_CREDENTIALS` or `gcloud` ADC) + `GOOGLE_CLOUD_PROJECT` + `GOOGLE_CLOUD_LOCATION` (`global` for `gemini-4-neon`) | `--model google-vertex/gemini-4-neon` |
 | Claude | `ANTHROPIC_API_KEY` | `--model anthropic/claude-sonnet-4-5` |
 | OpenAI / Codex | `OPENAI_API_KEY` | `--model openai/gpt-5.3-codex` |
 

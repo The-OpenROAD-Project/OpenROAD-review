@@ -60,7 +60,7 @@ Options:
                        retries and errors of every model turn (audit log; CI uses it)
 
 Config: ${CONFIG_PATH}
-Keys:   GEMINI_API_KEY (default models), ANTHROPIC_API_KEY or OPENAI_API_KEY for other providers.`;
+Keys:   GEMINI_API_KEY (default models), GOOGLE_CLOUD_API_KEY or ADC (google-vertex/*), ANTHROPIC_API_KEY or OPENAI_API_KEY for other providers.`;
 
 function log(s: string) {
 	process.stderr.write(`${s}\n`);
@@ -122,11 +122,13 @@ async function doctor(cfg: ReturnType<typeof loadConfig>): Promise<number> {
 		try {
 			const { rt, model } = await resolveModel(m);
 			const available = (await rt.getAvailable(model.provider)).some((x) => x.id === model.id);
-			check(
-				available,
-				`model ${m}`,
-				`no API key for ${model.provider}: set ${model.provider === "google" ? "GEMINI_API_KEY" : `the ${model.provider} API key`}`,
-			);
+			const keyHint =
+				model.provider === "google"
+					? "GEMINI_API_KEY"
+					: model.provider === "google-vertex"
+						? "GOOGLE_CLOUD_API_KEY, or a credentials file (GOOGLE_APPLICATION_CREDENTIALS or ~/.config/gcloud/application_default_credentials.json) + GOOGLE_CLOUD_PROJECT + GOOGLE_CLOUD_LOCATION"
+						: `the ${model.provider} API key`;
+			check(available, `model ${m}`, `no credentials for ${model.provider}: set ${keyHint}`);
 		} catch (e) {
 			check(false, `model ${m}`, (e as Error).message);
 		}

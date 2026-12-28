@@ -274,6 +274,7 @@ describe.skipIf(process.platform !== "linux")("review step script", () => {
 			softDeadlineSec?: number;
 			baseSha?: string;
 			actionPath?: string;
+			extraEnv?: Record<string, string>;
 		} = {},
 	) {
 		const runDir = mkdtempSync(join(dir, "run-"));
@@ -318,6 +319,7 @@ describe.skipIf(process.platform !== "linux")("review step script", () => {
 				BASE_SHA: opts.baseSha ?? "",
 				SOFT_DEADLINE: String(opts.softDeadlineSec ?? 1111),
 				DEADLINE: String(opts.deadlineSec ?? Math.floor(Date.now() / 1000) + secondsLeft),
+				...opts.extraEnv,
 			},
 			stdout: "ignore",
 			stderr: "pipe",
@@ -360,6 +362,52 @@ describe.skipIf(process.platform !== "linux")("review step script", () => {
 		const passed = readFileSync(args, "utf8");
 		expect(passed).toMatch(/ --soft-deadline 1111 --deadline \d+ /);
 		expect(passed).toContain(` --base-sha ${VALID_BASE_SHA}`);
+	});
+
+	test("action and reusable workflow declare optional Vertex wiring", () => {
+		expect(action.inputs.google_cloud_api_key?.default).toBe("");
+		expect(action.inputs.google_cloud_project?.default).toBe("");
+		expect(action.inputs.google_cloud_location?.default).toBe("");
+		expect(reviewStep.env?.INPUT_GOOGLE_CLOUD_API_KEY).toBe("${{ inputs.google_cloud_api_key }}");
+		expect(reviewStep.env?.INPUT_GOOGLE_CLOUD_PROJECT).toBe("${{ inputs.google_cloud_project }}");
+		expect(reviewStep.env?.INPUT_GOOGLE_CLOUD_LOCATION).toBe("${{ inputs.google_cloud_location }}");
+
+		const reusable = readYaml<{
+			on: { workflow_call: { secrets: Record<string, { required: boolean }> } };
+			jobs: { review: { steps: Step[] } };
+		}>(".github/workflows/pr-review.yml");
+		expect(reusable.on.workflow_call.secrets.GOOGLE_CLOUD_API_KEY?.required).toBe(false);
+		const step = reusable.jobs.review.steps.find((s) => s.id === "review")!;
+		expect(step.with?.google_cloud_api_key).toBe("${{ secrets.GOOGLE_CLOUD_API_KEY }}");
+	});
+
+	test("exports Vertex inputs when set and preserves inherited runner env when empty", async () => {
+		const out = join(dir, "vertex-env");
+		await execStep(
+			`printf "%s|%s|%s" "\${GOOGLE_CLOUD_API_KEY:-}" "\${GOOGLE_CLOUD_PROJECT:-}" "\${GOOGLE_CLOUD_LOCATION:-}" > '${out}'`,
+			60,
+			{
+				extraEnv: {
+					INPUT_GOOGLE_CLOUD_API_KEY: "v-key",
+					INPUT_GOOGLE_CLOUD_PROJECT: "v-proj",
+					INPUT_GOOGLE_CLOUD_LOCATION: "global",
+				},
+			},
+		);
+		expect(readFileSync(out, "utf8")).toBe("v-key|v-proj|global");
+
+		await execStep(
+			`printf "%s|%s|%s" "\${GOOGLE_CLOUD_API_KEY:-}" "\${GOOGLE_CLOUD_PROJECT:-}" "\${GOOGLE_CLOUD_LOCATION:-}" > '${out}'`,
+			60,
+			{
+				extraEnv: {
+					GOOGLE_CLOUD_API_KEY: "inherited-key",
+					GOOGLE_CLOUD_PROJECT: "inherited-proj",
+					GOOGLE_CLOUD_LOCATION: "us-central1",
+				},
+			},
+		);
+		expect(readFileSync(out, "utf8")).toBe("inherited-key|inherited-proj|us-central1");
 	});
 
 	test("does not report a failed or killed review as a timeout", async () => {

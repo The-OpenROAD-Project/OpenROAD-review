@@ -105,6 +105,8 @@ uploads it. A direct caller needs an upload step with `if: always()`.
 | `timeout_minutes` | `"45"` | Minutes from the start of the action until it stops the review and posts a timeout notice. The reviewer is asked to submit after two thirds of it (see [Time limits](#time-limits)). The PR checkout counts, but only the job's `timeout-minutes` can stop a checkout that hangs. Set that job limit at least 5 higher, plus the time of any earlier steps. With `app_id`, keep the job limit at 55 or below, because the App token expires after one hour. |
 | `github_token` | `github.token` | Fallback token when `app_id` is empty. Needs `contents: read`, `pull-requests: write`, `checks: write`, `issues: write`. |
 | `gemini_api_key` / `anthropic_api_key` / `openai_api_key` | empty | API key for the chosen model provider. |
+| `google_cloud_api_key` | empty | API key for `google-vertex/*` models (Vertex AI Express Mode). |
+| `google_cloud_project` / `google_cloud_location` | empty | Google Cloud project ID and location (for example `global` for `gemini-4-neon`) when using `google-vertex/*` with a credentials file (`GOOGLE_APPLICATION_CREDENTIALS`, such as from `google-github-actions/auth`; metadata-server-only ADC is not sufficient). Pass `google_cloud_project` from GitHub Secrets if you want it masked in job logs. Empty values preserve any `GOOGLE_CLOUD_*` environment variables already set on the runner. |
 
 Outputs:
 - `ran`: `"true"` or `"false"`, whether the gate ran the review.
@@ -265,9 +267,13 @@ Inputs: `pr_number` (optional string override), `auto_review` (default `true`),
 (default `ubuntu-latest`, used for both the `gate` and `review` jobs). On
 self-hosted runners, superseding a running review needs a second free runner. Each review may take 45 minutes, in a 55-minute job. The workflow runs the action
 from its own commit, so the ref you call it at is the version you get. Secrets:
-`GEMINI_API_KEY`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`,
+`GEMINI_API_KEY`, `GOOGLE_CLOUD_API_KEY`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`,
 `OPENROAD_REVIEW_APP_PRIVATE_KEY` (or `secrets: inherit` within the same
-organization).
+organization). For Workload Identity Federation with `google-github-actions/auth`
+(which requires `id-token: write` and writes a credentials file to `GOOGLE_APPLICATION_CREDENTIALS`),
+authenticate in your job and call the composite action directly with
+`model: google-vertex/gemini-4-neon`, `google_cloud_project`, and
+`google_cloud_location: global`.
 
 ## Security model in CI
 
@@ -288,8 +294,9 @@ organization).
 - **Offline model catalog and endpoint allowlist:** in CI (`CI` or
   `GITHUB_ACTIONS` set), model definitions come exclusively from the locked
   bundled catalog (`allowModelNetwork: false`), and every resolved model's API
-  `baseUrl` must match the provider's official HTTPS host before any request is
-  sent.
+  `baseUrl` (plus `GOOGLE_CLOUD_LOCATION` and `GOOGLE_VERTEX_BASE_URL` for
+  `google-vertex/*`) must match the provider's official HTTPS host before any
+  request is sent.
 - **Read-only PR inspection:** the PR checkout (`_openroad-review-target`) is
   inspected by read-only tools that refuse `.git` paths and symlinks (on shallow
   clones, git history tools may perform a bounded fetch from the fixed upstream

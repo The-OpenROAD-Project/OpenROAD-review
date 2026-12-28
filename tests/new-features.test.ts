@@ -3,10 +3,12 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
-import { assertAllowedModelEndpoint, isModelNetworkAllowed } from "../src/core/agent.ts";
+import { formatCheckRunSummary } from "../src/action/finalize.ts";
+import { assertAllowedModelEndpoint, isModelNetworkAllowed, redactCloudProject } from "../src/core/agent.ts";
 import { isAllowedGitCommand } from "../src/core/agy-git.ts";
 import type { RunResult } from "../src/core/schema.ts";
 import { assertLocalExecAllowed, isCiEnvironment } from "../src/core/tools.ts";
+import { type TurnEvent, TurnLog } from "../src/core/turn-log.ts";
 import { buildReviewPayload, neutralizeProse, parseDiffHeadLines, REVIEW_MARKER } from "../src/source/github-post.ts";
 import { discoverRepoContext, parseGitHubRepo } from "../src/source/repo-context.ts";
 import { RepoView } from "../src/source/repo-view.ts";
@@ -173,6 +175,34 @@ describe("Model catalog offline mode and endpoint allowlist", () => {
 		).not.toThrow();
 		expect(() =>
 			assertAllowedModelEndpoint({
+				provider: "google-vertex",
+				id: "gemini-4-neon",
+				baseUrl: "https://{location}-aiplatform.googleapis.com",
+			}),
+		).not.toThrow();
+		expect(() =>
+			assertAllowedModelEndpoint({
+				provider: "google-vertex",
+				id: "gemini-4-neon",
+				baseUrl: "https://aiplatform.googleapis.com",
+			}),
+		).not.toThrow();
+		expect(() =>
+			assertAllowedModelEndpoint({
+				provider: "google-vertex",
+				id: "gemini-4-neon",
+				baseUrl: "https://us-central1-aiplatform.googleapis.com",
+			}),
+		).not.toThrow();
+		expect(() =>
+			assertAllowedModelEndpoint({
+				provider: "google-vertex",
+				id: "gemini-4-neon",
+				baseUrl: "https://aiplatform.us.rep.googleapis.com",
+			}),
+		).not.toThrow();
+		expect(() =>
+			assertAllowedModelEndpoint({
 				provider: "anthropic",
 				id: "claude-opus-4-6",
 				baseUrl: "https://api.anthropic.com",
@@ -193,15 +223,100 @@ describe("Model catalog offline mode and endpoint allowlist", () => {
 			{ provider: "google", id: "x", baseUrl: "https://generativelanguage.googleapis.com@evil.example/v1beta" },
 			{ provider: "google", id: "x", baseUrl: "http://generativelanguage.googleapis.com/v1beta" },
 			{ provider: "google", id: "x", baseUrl: "https://generativelanguage.googleapis.com:8443/v1beta" },
+			{ provider: "google-vertex", id: "x", baseUrl: "https://aiplatform.googleapis.com.evil.example" },
+			{ provider: "google-vertex", id: "x", baseUrl: "https://a.b-aiplatform.googleapis.com" },
+			{ provider: "google-vertex", id: "x", baseUrl: "https://-aiplatform.googleapis.com" },
+			{ provider: "google-vertex", id: "x", baseUrl: "http://aiplatform.googleapis.com" },
+			{ provider: "google-vertex", id: "x", baseUrl: "https://aiplatform.googleapis.com:8443" },
 			{ provider: "anthropic", id: "x", baseUrl: "https://api.openai.com/v1" },
 			{ provider: "evil-provider", id: "x", baseUrl: "https://evil.example" },
 			{ provider: "google", id: "x", baseUrl: "" },
 		]) {
 			expect(() => assertAllowedModelEndpoint(bad)).toThrow(/Refusing model/);
 		}
+		for (const badLocation of ["evil.example#", "us.central1", "-bad", "bad-", "us/central1", "GLOBAL", " global ", "   "]) {
+			expect(() =>
+				assertAllowedModelEndpoint(
+					{ provider: "google-vertex", id: "gemini-4-neon", baseUrl: "https://{location}-aiplatform.googleapis.com" },
+					{ env: { GOOGLE_CLOUD_LOCATION: badLocation } },
+				),
+			).toThrow(/invalid GOOGLE_CLOUD_LOCATION/);
+		}
+		// Reject unallowlisted GOOGLE_VERTEX_BASE_URL overrides (pi drops "{location}" templates so @google/genai reads it).
+		for (const badOverride of [
+			"http://evil.example",
+			"https://evil.example",
+			"https://aiplatform.googleapis.com.evil.example",
+			"https://aiplatform.googleapis.com:8443",
+			"https://user:super-secret-pass@aiplatform.googleapis.com/?key=secret-tok",
+			"   ",
+		]) {
+			let thrown = "";
+			try {
+				assertAllowedModelEndpoint(
+					{ provider: "google-vertex", id: "gemini-4-neon", baseUrl: "https://{location}-aiplatform.googleapis.com" },
+					{ env: { GOOGLE_VERTEX_BASE_URL: badOverride } },
+				);
+			} catch (err) {
+				thrown = err instanceof Error ? err.message : String(err);
+			}
+			expect(thrown).toMatch(/Refusing model/);
+			expect(thrown).not.toContain("super-secret-pass");
+			expect(thrown).not.toContain("secret-tok");
+		}
+		expect(() =>
+			assertAllowedModelEndpoint(
+				{ provider: "google-vertex", id: "gemini-4-neon", baseUrl: "https://{location}-aiplatform.googleapis.com" },
+				{ env: { GOOGLE_VERTEX_BASE_URL: "https://us-central1-aiplatform.googleapis.com" } },
+			),
+		).not.toThrow();
 	});
 
-	test("bundled offline catalog contains google/gemini-4-neon on the official host", async () => {
+	test("redacts GCP project identifiers across Vertex error formats, TurnLog events, and check run summaries", () => {
+		const raw =
+			'403 API not enabled in project alphabeta (Project 123456789012, project_number:123456789012, ?project=505614477936), "containerInfo":"123456789012", "consumer":"projects/505614477936", model `projects/my-secret-proj-123/locations/us-central1/publishers/google/models/gemini-4-neon`';
+		const redacted = redactCloudProject(raw, { GOOGLE_CLOUD_PROJECT: "customproj" });
+		expect(redacted).not.toContain("alphabeta");
+		expect(redacted).not.toContain("123456789012");
+		expect(redacted).not.toContain("my-secret-proj-123");
+		expect(redacted).not.toContain("505614477936");
+		expect(redacted).toContain("projects/<redacted>/locations/us-central1");
+		expect(redacted).toContain('"containerInfo":"<redacted>"');
+		expect(redacted).toContain('"consumer":"projects/<redacted>"');
+		expect(redacted).toContain("project_number:<redacted>");
+		expect(redacted).toContain("?project=<redacted>");
+		expect(redactCloudProject("denied for customproj in global", { GOOGLE_CLOUD_PROJECT: "customproj" })).toBe(
+			"denied for <redacted> in global",
+		);
+
+		const events: TurnEvent[] = [];
+		const log = new TurnLog((e) => events.push(e));
+		log.handle({ type: "turn_start" } as never);
+		log.handle({
+			type: "message_end",
+			message: { role: "assistant", stopReason: "error", errorMessage: raw, usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } },
+		} as never);
+		log.handle({ type: "auto_retry_start", attempt: 1, maxAttempts: 8, delayMs: 2000, errorMessage: raw } as never);
+		log.handle({ type: "compaction_end", aborted: false, errorMessage: raw } as never);
+		for (const e of events) {
+			if ("error" in e && e.error) {
+				expect(e.error).not.toContain("my-secret-proj-123");
+				expect(e.error).not.toContain("505614477936");
+			}
+		}
+
+		const summary = formatCheckRunSummary("failure", {
+			findings: [],
+			hygiene: [],
+			usage: [{ stage: "review", model: "google-vertex/gemini-4-neon", error: raw } as RunResult["usage"][number]],
+			totals: { input_tokens: 0, output_tokens: 0, cost_usd: 0, seconds: 1 },
+		} as unknown as RunResult);
+		expect(summary).toContain("projects/<redacted>/locations/us-central1");
+		expect(summary).not.toContain("my-secret-proj-123");
+		expect(summary).not.toContain("505614477936");
+	});
+
+	test("bundled offline catalog contains google and google-vertex gemini-4-neon on official hosts", async () => {
 		const dir = mkdtempSync(join(tmpdir(), "or-catalog-"));
 		try {
 			const rt = await ModelRuntime.create({
@@ -212,6 +327,10 @@ describe("Model catalog offline mode and endpoint allowlist", () => {
 			const neon = rt.getModel("google", "gemini-4-neon");
 			expect(neon).toBeDefined();
 			expect(() => assertAllowedModelEndpoint(neon!)).not.toThrow();
+
+			const vertexNeon = rt.getModel("google-vertex", "gemini-4-neon");
+			expect(vertexNeon).toBeDefined();
+			expect(() => assertAllowedModelEndpoint(vertexNeon!)).not.toThrow();
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
 		}
