@@ -8,7 +8,7 @@ interface Step {
 	id?: string;
 	name?: string;
 	run?: string;
-	with?: Record<string, string>;
+	with?: Record<string, unknown>;
 	env?: Record<string, string>;
 }
 
@@ -232,6 +232,14 @@ describe("workflows gate /review before cancelling an in-progress review", () =>
 	});
 });
 
+test("action uses bounded shallow checkout without tags and passes base_sha", () => {
+	const checkout = action.runs.steps.find((s) => s.id === "checkout")!;
+	expect(checkout.with?.["fetch-depth"]).toBe(100);
+	expect(checkout.with?.["fetch-tags"]).toBe(false);
+	expect(action.runs.steps.some((s) => s.id === "bun-cache" || s.id === "bun-cache-key")).toBe(false);
+	expect(reviewStep.env?.BASE_SHA).toBe("${{ steps.gate.outputs.base_sha }}");
+});
+
 test("finalize receives the timeout signals", () => {
 	const finalize = action.runs.steps.find((s) => s.name === "Finalize review")!;
 	expect(finalize.env).toMatchObject({
@@ -254,6 +262,7 @@ describe.skipIf(process.platform !== "linux")("review step script", () => {
 	});
 
 	const VALID_HEAD_SHA = "c".repeat(40);
+	const VALID_BASE_SHA = "b".repeat(40);
 
 	/** Runs the step with `reviewer` (a shell script) in place of the CLI. */
 	async function execStep(
@@ -263,6 +272,7 @@ describe.skipIf(process.platform !== "linux")("review step script", () => {
 			nowMs?: number | number[];
 			deadlineSec?: number;
 			softDeadlineSec?: number;
+			baseSha?: string;
 			actionPath?: string;
 		} = {},
 	) {
@@ -305,6 +315,7 @@ describe.skipIf(process.platform !== "linux")("review step script", () => {
 				ACTION_PATH: opts.actionPath ?? "",
 				PR_NUMBER: "1",
 				HEAD_SHA: VALID_HEAD_SHA,
+				BASE_SHA: opts.baseSha ?? "",
 				SOFT_DEADLINE: String(opts.softDeadlineSec ?? 1111),
 				DEADLINE: String(opts.deadlineSec ?? Math.floor(Date.now() / 1000) + secondsLeft),
 			},
@@ -343,10 +354,12 @@ describe.skipIf(process.platform !== "linux")("review step script", () => {
 		expect(await runStep("exit 124", 60)).toEqual({ code: 1, timedOut: true });
 	});
 
-	test("passes both limits to the CLI", async () => {
+	test("passes both limits and base-sha to the CLI", async () => {
 		const args = join(dir, "args");
-		await runStep(`echo "$*" > '${args}'`, 60);
-		expect(readFileSync(args, "utf8")).toMatch(/ --soft-deadline 1111 --deadline \d+ /);
+		await execStep(`echo "$*" > '${args}'`, 60, { baseSha: VALID_BASE_SHA });
+		const passed = readFileSync(args, "utf8");
+		expect(passed).toMatch(/ --soft-deadline 1111 --deadline \d+ /);
+		expect(passed).toContain(` --base-sha ${VALID_BASE_SHA}`);
 	});
 
 	test("does not report a failed or killed review as a timeout", async () => {

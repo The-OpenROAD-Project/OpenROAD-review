@@ -65,6 +65,8 @@ export interface GateResult {
 	run: boolean;
 	prNumber?: number;
 	headSha?: string;
+	baseSha?: string;
+	baseRef?: string;
 	commentId?: number;
 	checkRunId?: number;
 	/** Unix time in seconds at which the reviewer is asked to submit what it has. */
@@ -273,6 +275,8 @@ export async function runGate(opts: RunGateOptions = {}): Promise<GateResult> {
 			run: "false",
 			pr_number: "",
 			head_sha: "",
+			base_sha: "",
+			base_ref: "",
 			comment_id: "",
 			check_run_id: "",
 			soft_deadline: "",
@@ -308,6 +312,8 @@ export async function runGate(opts: RunGateOptions = {}): Promise<GateResult> {
 	if (!headSha) {
 		throw new Error(`PR #${decision.prNumber} response did not include head.sha`);
 	}
+	const baseSha = pr.base?.sha?.trim() || "";
+	const baseRef = pr.base?.ref?.trim() || "";
 
 	if (decision.commentId !== undefined) {
 		try {
@@ -343,6 +349,8 @@ export async function runGate(opts: RunGateOptions = {}): Promise<GateResult> {
 		run: "true",
 		pr_number: String(decision.prNumber),
 		head_sha: headSha,
+		base_sha: baseSha,
+		base_ref: baseRef,
 		comment_id: decision.commentId !== undefined ? String(decision.commentId) : "",
 		check_run_id: checkRunId !== undefined ? String(checkRunId) : "",
 		soft_deadline: String(softDeadline),
@@ -353,6 +361,8 @@ export async function runGate(opts: RunGateOptions = {}): Promise<GateResult> {
 		run: true,
 		prNumber: decision.prNumber,
 		headSha,
+		baseSha: baseSha || undefined,
+		baseRef: baseRef || undefined,
 		commentId: decision.commentId,
 		checkRunId,
 		softDeadline,

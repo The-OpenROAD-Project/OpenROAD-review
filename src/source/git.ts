@@ -1,9 +1,16 @@
 /** Runs git with an argument array: no shell, so it behaves the same on Windows and Linux. */
+import { existsSync, readFileSync } from "node:fs";
+import { resolve } from "node:path";
 
 export interface GitResult {
 	stdout: string;
 	stderr: string;
 	code: number;
+}
+
+export interface ShallowDeepenTarget {
+	remoteUrl: string;
+	refspecs: string[];
 }
 
 export class GitError extends Error {
@@ -15,13 +22,17 @@ export class GitError extends Error {
 	}
 }
 
-export async function gitRaw(cwd: string, args: string[]): Promise<GitResult> {
+export async function gitRaw(
+	cwd: string,
+	args: string[],
+	extraEnv?: Record<string, string>,
+): Promise<GitResult> {
 	const proc = Bun.spawn(["git", "-c", "core.quotepath=off", ...args], {
 		cwd,
 		stdout: "pipe",
 		stderr: "pipe",
 		stdin: "ignore",
-		env: { ...process.env, GIT_TERMINAL_PROMPT: "0", LC_ALL: "C" },
+		env: { ...process.env, ...extraEnv, GIT_TERMINAL_PROMPT: "0", LC_ALL: "C" },
 	});
 	const [stdout, stderr, code] = await Promise.all([
 		new Response(proc.stdout).text(),
@@ -31,11 +42,98 @@ export async function gitRaw(cwd: string, args: string[]): Promise<GitResult> {
 	return { stdout, stderr, code };
 }
 
+/**
+ * Returns ephemeral GIT_CONFIG_* env vars supplying basic auth for an HTTPS
+ * GitHub remote when GH_TOKEN is set, without persisting credentials on disk
+ * or exposing the token in process argv.
+ */
+export function gitFetchAuthEnv(url: string, env: NodeJS.ProcessEnv = process.env): Record<string, string> | undefined {
+	const token = env.GH_TOKEN?.trim();
+	if (!token) return undefined;
+	let parsed: URL;
+	try {
+		parsed = new URL(url);
+	} catch {
+		return undefined;
+	}
+	if (parsed.protocol !== "https:") return undefined;
+	let serverOrigin = "https://github.com";
+	if (env.GITHUB_SERVER_URL) {
+		try {
+			serverOrigin = new URL(env.GITHUB_SERVER_URL).origin;
+		} catch {
+			// Ignore malformed GITHUB_SERVER_URL and keep default github.com origin.
+		}
+	}
+	if (parsed.origin !== serverOrigin) return undefined;
+	const basic = Buffer.from(`x-access-token:${token}`).toString("base64");
+	const existingCount = Number.parseInt(env.GIT_CONFIG_COUNT ?? "0", 10);
+	const base = Number.isFinite(existingCount) && existingCount > 0 ? existingCount : 0;
+	const headerKey = `http.${parsed.origin}/.extraheader`;
+	// Reset inherited multi-valued extraheader (e.g. from actions/checkout persist-credentials)
+	// before setting our ephemeral header so Git never sends duplicate Authorization headers.
+	return {
+		GIT_CONFIG_COUNT: String(base + 2),
+		[`GIT_CONFIG_KEY_${base}`]: headerKey,
+		[`GIT_CONFIG_VALUE_${base}`]: "",
+		[`GIT_CONFIG_KEY_${base + 1}`]: headerKey,
+		[`GIT_CONFIG_VALUE_${base + 1}`]: `AUTHORIZATION: basic ${basic}`,
+	};
+}
+
 /** Runs git and throws on a non-zero exit. */
-export async function git(cwd: string, args: string[]): Promise<string> {
-	const result = await gitRaw(cwd, args);
+export async function git(cwd: string, args: string[], extraEnv?: Record<string, string>): Promise<string> {
+	const result = await gitRaw(cwd, args, extraEnv);
 	if (result.code !== 0) throw new GitError(args, result);
 	return result.stdout;
+}
+
+export async function isShallowRepo(cwd: string): Promise<boolean> {
+	const res = await gitRaw(cwd, ["rev-parse", "--is-shallow-repository"]);
+	return res.code === 0 && res.stdout.trim() === "true";
+}
+
+export async function readShallowCommits(cwd: string): Promise<Set<string>> {
+	if (!(await isShallowRepo(cwd))) return new Set();
+	const res = await gitRaw(cwd, ["rev-parse", "--git-path", "shallow"]);
+	if (res.code !== 0 || !res.stdout.trim()) return new Set();
+	const shallowPath = resolve(cwd, res.stdout.trim());
+	if (!existsSync(shallowPath)) return new Set();
+	let content: string;
+	try {
+		content = readFileSync(shallowPath, "utf8");
+	} catch (err) {
+		if ((err as NodeJS.ErrnoException).code === "ENOENT") return new Set();
+		throw err;
+	}
+	const commits = content
+		.split("\n")
+		.map((l) => l.trim().toLowerCase())
+		.filter((l) => /^[0-9a-f]{40}$/.test(l));
+	return new Set(commits);
+}
+
+export async function deepenShallowHistory(
+	cwd: string,
+	target: ShallowDeepenTarget,
+	depth: number | "unshallow",
+): Promise<GitResult> {
+	const depthArg = depth === "unshallow" ? "--unshallow" : `--deepen=${depth}`;
+	return gitRaw(
+		cwd,
+		["fetch", "--no-tags", "--quiet", depthArg, target.remoteUrl, ...target.refspecs],
+		gitFetchAuthEnv(target.remoteUrl),
+	);
+}
+
+export async function lsRemoteRef(cwd: string, remoteUrl: string, ref: string): Promise<string | undefined> {
+	const res = await gitRaw(cwd, ["ls-remote", remoteUrl, ref], gitFetchAuthEnv(remoteUrl));
+	if (res.code !== 0) return undefined;
+	for (const line of res.stdout.split("\n")) {
+		const [sha, refName] = line.trim().split(/\s+/);
+		if (refName === ref && sha && /^[0-9a-f]{40}$/i.test(sha)) return sha.toLowerCase();
+	}
+	return undefined;
 }
 
 export async function revParse(cwd: string, rev: string): Promise<string> {

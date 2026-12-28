@@ -152,7 +152,7 @@ overlay adds focus briefs, module notes and a hygiene checklist:
 
 | Mode | Tools | Where |
 |---|---|---|
-| Default | `read_file`, `grep`, `find_files`, `list_dir`, `pr_diff`, `git_log`, `git_show`, `git_blame`, `read_skill`, `submit` | Everywhere. No shell, no writes, no network. |
+| Default | `read_file`, `grep`, `find_files`, `list_dir`, `pr_diff`, `git_log`, `git_show`, `git_blame`, `read_skill`, `submit` | Everywhere. No shell, no checkout writes. On shallow clones, git history tools may run a bounded fetch from the configured upstream remote to deepen past a shallow boundary (and annotate output if history stays incomplete). |
 | `--allow-exec` | adds `run_command` (secret env vars stripped), `write_file`, `edit_file` rooted in the temporary checkout (not OS-sandboxed) | Local only. Refused when `CI` or `GITHUB_ACTIONS` is set. |
 
 With `--allow-exec` the reviewer is told to run something only when reading

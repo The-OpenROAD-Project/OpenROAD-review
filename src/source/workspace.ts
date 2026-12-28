@@ -26,7 +26,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { git, revParse } from "./git.ts";
+import { git, revParse, type ShallowDeepenTarget } from "./git.ts";
 import {
 	hasGitPathComponent,
 	MAX_OUTPUT_CHARS,
@@ -62,6 +62,8 @@ export interface WorkspaceOptions {
 	checkoutDir?: string;
 	/** When set, existing checkout's HEAD must match this exact commit SHA. */
 	expectHead?: string;
+	/** Trusted upstream remote + refspecs for on-demand shallow history deepening. */
+	deepen?: ShallowDeepenTarget;
 }
 
 export class Workspace {
@@ -75,8 +77,9 @@ export class Workspace {
 		readonly head: string,
 		private readonly ownsWorktree: boolean,
 		private readonly tempRoot?: string,
+		deepen?: ShallowDeepenTarget,
 	) {
-		this.view = new RepoView(repoPath, base, head);
+		this.view = new RepoView(repoPath, base, head, deepen);
 		this.realWorkDir = realpathSync(workDir);
 	}
 
@@ -91,7 +94,7 @@ export class Workspace {
 					throw new Error(`checkout HEAD (${actual}) does not match expected head (${expected}) in ${abs}`);
 				}
 			}
-			return new Workspace(opts.repoPath, abs, opts.base, opts.head, false);
+			return new Workspace(opts.repoPath, abs, opts.base, opts.head, false, undefined, opts.deepen);
 		}
 		const tempRoot = mkdtempSync(join(tmpdir(), "openroad-review-wt-"));
 		const workDir = join(tempRoot, "head");
@@ -101,7 +104,7 @@ export class Workspace {
 			rmSync(tempRoot, { recursive: true, force: true });
 			throw err;
 		}
-		return new Workspace(opts.repoPath, workDir, opts.base, opts.head, true, tempRoot);
+		return new Workspace(opts.repoPath, workDir, opts.base, opts.head, true, tempRoot, opts.deepen);
 	}
 
 	async dispose(): Promise<void> {

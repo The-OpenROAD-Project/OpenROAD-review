@@ -41,6 +41,7 @@ Options:
   --repo-path <dir>    local git clone (default: current git repo, OPENROAD_REVIEW_REPO_PATH, or config)
   --checkout <dir>     existing branch checkout to inspect directly (e.g. in CI)
   --expect-head <sha>  fail unless the resolved head commit (and --checkout HEAD) matches this exact SHA
+  --base-sha <sha>     known PR base commit SHA (skips redundant git fetch when already in the checkout)
   --profile <dir>      optional profile overlay (default: none; uses in-repo docs & skills)
   --engine pi|agy      agent harness (default pi; agy kept for benchmarking)
   --model <p/id>       model for review, e.g. google/gemini-4-neon (or OPENROAD_REVIEW_MODEL)
@@ -144,6 +145,7 @@ async function main(argv: string[]): Promise<number> {
 			"repo-path": { type: "string" },
 			checkout: { type: "string" },
 			"expect-head": { type: "string" },
+			"base-sha": { type: "string" },
 			"soft-deadline": { type: "string" },
 			deadline: { type: "string" },
 			profile: { type: "string" },
@@ -250,6 +252,11 @@ async function main(argv: string[]): Promise<number> {
 		die(`--expect-head must be a 40-character commit SHA, got ${JSON.stringify(values["expect-head"])}`);
 	}
 
+	const baseSha = values["base-sha"]?.trim();
+	if (values["base-sha"] !== undefined && (!baseSha || !/^[0-9a-f]{40}$/i.test(baseSha))) {
+		die(`--base-sha must be a 40-character commit SHA, got ${JSON.stringify(values["base-sha"])}`);
+	}
+
 	const deadline = parseDeadline(values["soft-deadline"], values.deadline);
 	const { repoPath, profile } = await loadRepoContext();
 
@@ -261,6 +268,7 @@ async function main(argv: string[]): Promise<number> {
 		remoteUrl: detected.remoteUrl,
 		strictRepo: Boolean(profile),
 		expectHead,
+		baseSha,
 	});
 	log(
 		`Reviewing ${target.base.slice(0, 12)}..${target.head.slice(0, 12)}: ${target.files.length} files, +${target.additions} −${target.deletions}; model ${cfg.models.default.model}, ${cfg.engine}${allowExec ? ", local-exec" : ""}`,

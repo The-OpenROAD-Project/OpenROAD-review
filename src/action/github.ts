@@ -25,6 +25,10 @@ export interface PullRequestInfo {
 	head: {
 		sha: string;
 	};
+	base?: {
+		sha?: string;
+		ref?: string;
+	};
 }
 
 export interface ReviewCommentNode {
