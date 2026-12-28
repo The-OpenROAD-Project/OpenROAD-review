@@ -66,8 +66,16 @@ result. Every rendering shows it, because an empty list from an unfinished revie
 is not a clean result, and `submit` refuses an `auto-merge` verdict. An accepted
 `submit` wins over a soft stop that the model has not seen yet.
 
-Without the two flags there are no limits, so local runs and benchmarks do not
-change. The agy engine refuses them.
+Without the two flags there is no review deadline, so local runs and benchmarks
+do not have a soft or hard stop. The agy engine refuses the deadline flags.
+
+Every pi stage also runs a per-request TTFT stall watchdog and stops immediately
+once `submit` is accepted, skipping closing and post-submit compaction turns. If
+a request emits no meaningful output within 55s, the watchdog aborts that
+attempt and pi retries on a fresh connection with a 2s initial backoff. The
+threshold doubles on consecutive stalls up to 4x (55s, 110s, 220s) so slow
+legitimate responses still finish, and resets to 55s once meaningful output
+arrives.
 
 The turn log (`src/core/turn-log.ts`) and the saved transcript come from pi's
 session events. pi's own message list drops a failed request when it retries, and

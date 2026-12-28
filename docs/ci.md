@@ -78,9 +78,9 @@ shows where its time went:
 
 ```text
 [review] turn 4: waited 31.5s, took 31.5s, tokens 0 in, 0 cached, 0 out, error: 503 high demand
-[review] turn 4: retry 1 of 8 in 5s, error: 503 high demand
+[review] turn 4: retry 1 of 8 in 2s, error: 503 high demand
 [review] turn 4, attempt 2: waited 8.1s, took 12.9s, tokens 5210 in, 81400 cached, 940 out
-Stopped by SIGTERM in turn 5, after 267s without a response.
+Stopped by SIGTERM in turn 5, after 52.3s without a response.
 ```
 
 `waited` is the time to the first output, and the last line appears only when the

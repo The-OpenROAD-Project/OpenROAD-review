@@ -40,6 +40,22 @@ const seconds = (ms: number) => Math.round(ms / 100) / 10;
 const tokensOf = (u?: { input: number; cacheWrite: number; cacheRead: number; output: number }): TurnTokens =>
 	u ? { input: u.input + u.cacheWrite, cache_read: u.cacheRead, output: u.output } : { input: 0, cache_read: 0, output: 0 };
 
+/** True when a stream event carries actual model output (not just stream/block start or an error). */
+export function isMeaningfulOutputEvent(event: { type: string; delta?: string }): boolean {
+	switch (event.type) {
+		case "text_delta":
+		case "thinking_delta":
+			return typeof event.delta === "string" && event.delta.length > 0;
+		case "toolcall_start":
+		case "toolcall_delta":
+		case "toolcall_end":
+		case "done":
+			return true;
+		default:
+			return false;
+	}
+}
+
 export class TurnLog {
 	private turn = 0;
 	private attempt = 1;
@@ -73,6 +89,7 @@ export class TurnLog {
 				Object.assign(this.streamed, tokensOf(event.message.usage));
 				return;
 			}
+			if (event.assistantMessageEvent && !isMeaningfulOutputEvent(event.assistantMessageEvent)) return;
 			this.wait = seconds(performance.now() - this.sentAt);
 			this.streamed = tokensOf(event.message.usage);
 			this.emit({ type: "response", turn: this.turn, attempt: this.attempt, wait_seconds: this.wait, tokens: this.streamed });
