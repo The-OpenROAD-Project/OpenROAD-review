@@ -5,7 +5,7 @@
  */
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { discoverRepoContext, formatRepoContext } from "../source/repo-context.ts";
+import { discoverRepoContext, formatRepoContext, partitionRepoSkills } from "../source/repo-context.ts";
 import type { ResolvedTarget } from "../source/target.ts";
 import { Workspace } from "../source/workspace.ts";
 import {
@@ -27,6 +27,7 @@ import {
 	type ToolsMode,
 } from "./schema.ts";
 import { assertLocalExecAllowed, reviewTools } from "./tools.ts";
+import { buildTurn0Context } from "./turn0.ts";
 
 export const TOOL_VERSION = JSON.parse(readFileSync(join(import.meta.dir, "../../package.json"), "utf8")).version as string;
 
@@ -160,6 +161,12 @@ async function reviewWith(
 		workspace.view.diff(undefined, exclude),
 		discoverRepoContext(workspace.view, trustSide),
 	]);
+	const turn0 = await buildTurn0Context(workspace.view, {
+		files: target.files,
+		exclude,
+		diff,
+		inlineDiffLimit: INLINE_DIFF_CHARS,
+	});
 
 	const guidanceParts: string[] = [];
 	const repoGuidance = formatRepoContext(repoCtx);
@@ -176,9 +183,10 @@ async function reviewWith(
 		);
 	}
 
+	const { onDemand: onDemandSkills } = partitionRepoSkills(repoCtx.skills, trustSide);
 	const toolsText =
 		engine.name === "pi"
-			? piToolsText({ allowExec, hasSkills: repoCtx.skills.length > 0 })
+			? piToolsText({ allowExec, hasSkills: onDemandSkills.length > 0 })
 			: engine.toolsText;
 	const systemBase = fill(prompt("system.md"), {
 		project: profile?.repo ?? target.repo,
@@ -198,9 +206,10 @@ async function reviewWith(
 		"Files:",
 		fileList,
 		"",
-		diff.length <= INLINE_DIFF_CHARS
-			? `## Diff\n\n\`\`\`diff\n${diff}\n\`\`\``
+		turn0.promptDiff.length <= INLINE_DIFF_CHARS
+			? `## Diff\n\n\`\`\`diff\n${turn0.promptDiff}\n\`\`\``
 			: `## Diff\n\nThe diff is ${diff.length} characters, too large to inline. Use \`pr_diff\` with a path to read each file's diff.`,
+		...(turn0.callersSection ? ["", turn0.callersSection] : []),
 	].join("\n");
 	const untrusted = `<untrusted_pr_text>\n${target.intentText.replaceAll("</untrusted_pr_text>", "")}\n</untrusted_pr_text>`;
 
@@ -218,7 +227,7 @@ async function reviewWith(
 	const tools = reviewTools(workspace, {
 		exclude,
 		allowExec,
-		skills: repoCtx.skills,
+		skills: onDemandSkills,
 		trustSide,
 		registerReadCacheReset: (fn) => {
 			resetReadCache = fn;

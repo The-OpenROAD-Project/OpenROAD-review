@@ -10,7 +10,7 @@ import type { RunResult } from "../src/core/schema.ts";
 import { assertLocalExecAllowed, isCiEnvironment } from "../src/core/tools.ts";
 import { type TurnEvent, TurnLog } from "../src/core/turn-log.ts";
 import { buildReviewPayload, neutralizeProse, parseDiffHeadLines, REVIEW_MARKER } from "../src/source/github-post.ts";
-import { discoverRepoContext, parseGitHubRepo } from "../src/source/repo-context.ts";
+import { discoverRepoContext, formatRepoContext, parseGitHubRepo, partitionRepoSkills } from "../src/source/repo-context.ts";
 import { RepoView } from "../src/source/repo-view.ts";
 import { sanitizeCommandEnv, Workspace } from "../src/source/workspace.ts";
 import { makeRepo } from "./helpers.ts";
@@ -348,8 +348,85 @@ describe("RepoContext", () => {
 		expect(baseCtx.skills.map((s) => s.name)).toEqual(["review-pr"]);
 		expect(baseCtx.skills[0]!.body).toContain("Always verify arithmetic bounds.");
 
+		const formatted = formatRepoContext(baseCtx);
+		expect(formatted).toContain("Always verify arithmetic bounds.");
+		expect(formatted).toContain("already loaded");
+
 		const headCtx = await discoverRepoContext(view, "head");
 		expect(headCtx.docs[0]!.content).toContain("POISONED HEAD INSTRUCTIONS");
+	});
+
+	test("pre-inlines review-pr while keeping subsystem skills on-demand", () => {
+		const formatted = formatRepoContext({
+			trustSide: "base",
+			docs: [],
+			skills: [
+				{
+					name: "review-pr",
+					description: "PR checklist.",
+					path: ".agents/skills/review-pr/SKILL.md",
+					dir: ".agents/skills/review-pr",
+					body: "# Review PR\nCheck invariants.",
+					extraFiles: [".agents/skills/review-pr/references/rules.md"],
+				},
+				{
+					name: "rsz-threading",
+					description: "Threading rules for resizer.",
+					path: ".agents/skills/rsz-threading/SKILL.md",
+					dir: ".agents/skills/rsz-threading",
+					body: "# Threading\nLock order.",
+					extraFiles: [],
+				},
+			],
+		});
+		expect(formatted).toContain("# Review PR\nCheck invariants.");
+		expect(formatted).toContain(".agents/skills/review-pr/references/rules.md");
+		expect(formatted).toContain("- `rsz-threading` (.agents/skills/rsz-threading/SKILL.md): Threading rules for resizer.");
+		expect(formatted).not.toContain("# Threading\nLock order.");
+
+		// Overflow auto-inline skills stay whole and on-demand (never truncated into a stub), and reference lists are bounded.
+		const almostFull = "x".repeat(19_800);
+		const overflowSkills = [
+			{
+				name: "code-review",
+				description: "Large review skill.",
+				path: ".agents/skills/code-review/SKILL.md",
+				dir: ".agents/skills/code-review",
+				body: almostFull,
+				extraFiles: [],
+			},
+			{
+				name: "review-pr",
+				description: "Second review skill.",
+				path: ".agents/skills/review-pr/SKILL.md",
+				dir: ".agents/skills/review-pr",
+				body: "y".repeat(400),
+				extraFiles: [],
+			},
+		];
+		const partitioned = partitionRepoSkills(overflowSkills, "base");
+		expect(partitioned.inlined.map((i) => i.skill.name)).toEqual(["code-review"]);
+		expect(partitioned.onDemand.map((s) => s.name)).toEqual(["review-pr"]);
+		const overflowFormatted = formatRepoContext({ trustSide: "base", docs: [], skills: overflowSkills });
+		expect(overflowFormatted).toContain("`review-pr`");
+
+		// A skill with thousands of reference files stays bounded within the 20,000-char budget.
+		const manyRefs = Array.from({ length: 500 }, (_, i) => `.agents/skills/review-pr/ref_${i}.md`);
+		const refBounded = partitionRepoSkills(
+			[
+				{
+					name: "review-pr",
+					description: "Skill with many refs.",
+					path: ".agents/skills/review-pr/SKILL.md",
+					dir: ".agents/skills/review-pr",
+					body: "# Review PR",
+					extraFiles: manyRefs,
+				},
+			],
+			"base",
+		);
+		expect(refBounded.inlined[0]!.section.length).toBeLessThanOrEqual(20_000);
+		expect(refBounded.inlined[0]!.section).toContain("460 more files");
 	});
 
 	test("parses GitHub owner/repo slugs from SSH and HTTPS remotes", () => {

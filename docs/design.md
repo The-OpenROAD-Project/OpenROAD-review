@@ -20,8 +20,11 @@ single solo reviewer session.
 
 Project-specific review knowledge belongs in each repository, not hardcoded in
 `src/core/`. `openroad-review` auto-detects the repo from git, inlines root guidance
-files (`AGENTS.md`, `CLAUDE.md`, `REVIEW.md`, `.github/copilot-instructions.md`),
-and exposes in-repo skills (`.agents/skills/*/SKILL.md`, `.claude/skills/*/SKILL.md`,
+files (`AGENTS.md`, `CLAUDE.md`, `REVIEW.md`, `.github/copilot-instructions.md`)
+and auto-applicable review skills (`review-pr`, `pr-review`, `code-review`),
+builds a budgeted Turn-0 bundle (bounded function-context diffs and caller
+locations), and exposes additional in-repo skills
+(`.agents/skills/*/SKILL.md`, `.claude/skills/*/SKILL.md`,
 `skills/*/SKILL.md`) via an on-demand `read_skill` tool. An optional `--profile`
 overlay remains supported for benchmarking and incremental adoption.
 

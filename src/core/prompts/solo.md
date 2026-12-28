@@ -2,7 +2,14 @@
 
 Review this change end to end. You have access to the full checked-out branch at `head` as well as `base` — inspect surrounding code, callers, callees, types, and tests rather than judging the diff in isolation.
 
-If the repository provides review skills or subsystem skills (listed under Repository skills), load the relevant ones with `read_skill` first and follow their project-specific review criteria alongside the focuses below.
+Review skills that fit the prompt budget are pre-loaded under Pre-loaded review skills. If additional skills are listed under Repository skills and apply to files touched by this change, load only the relevant ones using your skill-reading or file-reading tool and follow their project-specific review criteria alongside the focuses below.
+
+## Investigation discipline
+
+- Aim to finish in **6-10 batched turns**. Batch independent file reads and searches in parallel and read whole files (or large enclosing windows) instead of small slices across many turns.
+- Start from the diff and any Turn-0 context or pre-loaded review skills provided in this prompt. Do not re-read ranges or skills already provided.
+- Focus on the changed code and its direct callers, callees, invariants, and tests. Do not audit unrelated CI workflows, build scripts, or test harnesses unless the change modifies them or a concrete correctness hypothesis requires checking them.
+- Stop investigating and give your final answer as soon as your concrete bug hypotheses are verified or disproven.
 
 Report only findings you have verified against the code: each one with a concrete trigger, its consequence, and quoted locations as proof. Before you report a finding, try to disprove it (a guard, an invariant the callers establish, a type that cannot hold the bad value); drop it if you succeed. Use `kind: "question"` for a real risk the code cannot settle. Report nothing about style unless the repository's own review guidance explicitly asks for it. When a bug's fix is small, local and certain, give it as `suggestion`: the exact replacement for the first location's head-side lines, so the author can apply it in one click.
 

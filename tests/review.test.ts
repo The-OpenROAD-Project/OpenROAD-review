@@ -126,10 +126,13 @@ test("zero-config solo review discovers base docs/skills and ignores poisoned he
 	expect(result.merge_assessment?.focus).toHaveLength(1);
 	expect(diff).toContain("int a = w * h;");
 
-	// Trusted base AGENTS.md is in the system prompt; poisoned head AGENTS.md is NOT in system prompt (only in diff).
+	// Trusted base AGENTS.md and review-pr skill are pre-inlined in the system prompt; poisoned head AGENTS.md is NOT.
+	// Since review-pr is the only skill and is pre-inlined, read_skill is omitted from registered tools.
 	const firstCtx = seenContexts[0]!;
 	expect(firstCtx).toContain("Trusted base repo instructions: check integer overflow carefully.");
 	expect(firstCtx).toContain("review-pr");
+	expect(firstCtx).toContain("Always verify arithmetic bounds.");
+	expect(firstCtx).not.toContain('"name":"read_skill"');
 	const sysPromptEnd = firstCtx.indexOf("## The author's description");
 	expect(firstCtx.slice(0, sysPromptEnd)).not.toContain("POISONED HEAD INSTRUCTIONS");
 
