@@ -93,7 +93,7 @@ uploads it. A direct caller needs an upload step with `if: always()`.
 | Input | Default | Meaning |
 |---|---|---|
 | `pr_number` | empty | Optional PR number override (e.g. `workflow_dispatch`). Empty lets the gate resolve the PR from the event. |
-| `checkout_path` | empty | Optional path to an existing `fetch-depth: 0` PR checkout relative to `GITHUB_WORKSPACE`. Empty lets the action check out the PR itself into `_openroad-review-target`. The checkout is only read; it must be a subdirectory, never `.`, and no other step should run inside it. |
+| `checkout_path` | empty | Optional path to an existing PR checkout (full or bounded shallow) relative to `GITHUB_WORKSPACE`. Empty lets the action check out the PR itself into `_openroad-review-target` with `fetch-depth: 100` and `fetch-tags: false`, deepening on demand when needed. The checkout is only read. It must be a subdirectory, never `.`, and no other step should run inside it. |
 | `auto_review` | `"true"` | Auto-review every non-draft PR, whoever the author, on `opened`, `reopened`, and `ready_for_review`. |
 | `app_id` | empty | Optional GitHub App ID or Client ID. See [docs/github-app.md](github-app.md). |
 | `private_key` | empty | Optional GitHub App private key PEM paired with `app_id`. |
@@ -291,7 +291,10 @@ organization).
   `baseUrl` must match the provider's official HTTPS host before any request is
   sent.
 - **Read-only PR inspection:** the PR checkout (`_openroad-review-target`) is
-  only read by read-only tools that refuse `.git` paths and symlinks. Nothing in
+  inspected by read-only tools that refuse `.git` paths and symlinks (on shallow
+  clones, git history tools may perform a bounded fetch from the fixed upstream
+  remote to deepen past a shallow boundary, without modifying working-tree
+  files). Nothing in
   the PR checkout is installed, built, or executed; `--allow-exec` is
   hard-blocked whenever `CI` or `GITHUB_ACTIONS` is set. Every Bun step runs
   from the action's own directory (so a PR's `.env` or `bunfig.toml` is never

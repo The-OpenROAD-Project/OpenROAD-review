@@ -7,7 +7,17 @@
  */
 import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { git, gitRaw, hasCommit, isAncestor } from "./git.ts";
+import {
+	deepenShallowHistory,
+	type GitResult,
+	git,
+	gitRaw,
+	hasCommit,
+	isAncestor,
+	readShallowCommits,
+	revParse,
+	type ShallowDeepenTarget,
+} from "./git.ts";
 
 export type Side = "head" | "base";
 
@@ -48,15 +58,54 @@ export function normalizePath(path: string): string {
 	return p;
 }
 
+const MAX_HISTORY_DEEPENS = 3;
+
+function hasShallowBoundaryInBlame(blameOut: string, shallow: Set<string>): boolean {
+	if (shallow.size === 0) return false;
+	for (const match of blameOut.matchAll(/(?:^|\n)\^([0-9a-f]{4,40})/gi)) {
+		const prefix = match[1]!.toLowerCase();
+		for (const sha of shallow) {
+			if (sha.startsWith(prefix)) return true;
+		}
+	}
+	return false;
+}
+
 export class RepoView {
 	private trees = new Map<string, Promise<TreeEntry[]>>();
 	private submodules = new Map<string, Promise<Submodule[]>>();
+	private historyDeepens = 0;
+	private deepenGeneration = 0;
+	private activeDeepen?: Promise<GitResult>;
 
 	constructor(
 		readonly repoPath: string,
 		readonly base: string,
 		readonly head: string,
+		private readonly deepen?: ShallowDeepenTarget,
 	) {}
+
+	/** Serializes concurrent shallow-history deepens so parallel tool calls never contend on .git/shallow.lock. */
+	private async deepenHistoryOnce(): Promise<"deepened" | "limit" | "failed"> {
+		if (this.activeDeepen) {
+			const res = await this.activeDeepen;
+			return res.code === 0 ? "deepened" : "failed";
+		}
+		if (!this.deepen || this.historyDeepens >= MAX_HISTORY_DEEPENS) return "limit";
+		this.historyDeepens++;
+		const p = deepenShallowHistory(this.repoPath, this.deepen, 200);
+		this.activeDeepen = p;
+		try {
+			const res = await p;
+			if (res.code === 0) {
+				this.deepenGeneration++;
+				return "deepened";
+			}
+			return "failed";
+		} finally {
+			if (this.activeDeepen === p) this.activeDeepen = undefined;
+		}
+	}
 
 	sha(side: Side): string {
 		return side === "base" ? this.base : this.head;
@@ -233,9 +282,43 @@ export class RepoView {
 	 * hidden: they are untrusted author text, like the PR body.
 	 */
 	async log(opts: { path?: string; maxCount?: number; side: Side }): Promise<string> {
-		const args = ["log", "--date=short", "--format=%H%x00%h %ad %an%x00%s", `-n${Math.min(opts.maxCount ?? 20, 50)}`, this.sha(opts.side)];
+		const maxCount = Math.min(opts.maxCount ?? 20, 50);
+		const rev = this.sha(opts.side);
+		const args = ["log", "--date=short", "--format=%H%x00%h %ad %an%x00%s", `-n${maxCount}`, rev];
 		if (opts.path) args.push("--", normalizePath(opts.path));
-		const res = await gitRaw(this.repoPath, args);
+		const runLog = () => gitRaw(this.repoPath, args);
+		const hitsBoundary = (stdout: string, s: Set<string>) => {
+			if (s.size === 0) return false;
+			const rows = stdout.split("\n").filter(Boolean);
+			// A path-filtered log returning fewer than maxCount commits (including 0 for a
+			// file deleted before the shallow boundary) may be missing older history past .git/shallow.
+			if (opts.path && rows.length < maxCount) return true;
+			return rows.some((line) => s.has((line.split("\0")[0] ?? "").toLowerCase()));
+		};
+
+		let res: GitResult;
+		let incompleteNote = "";
+		while (true) {
+			if (this.activeDeepen) {
+				await this.activeDeepen;
+				continue;
+			}
+			// Snapshot generation and shallow boundaries BEFORE invoking git so a concurrent
+			// deepen finishing mid-command cannot hide a stale boundary result.
+			const genBefore = this.deepenGeneration;
+			const shallow = await readShallowCommits(this.repoPath);
+			res = await runLog();
+			if (this.activeDeepen || this.deepenGeneration !== genBefore) continue;
+			if (res.code !== 0 || !hitsBoundary(res.stdout, shallow)) break;
+			const outcome = await this.deepenHistoryOnce();
+			if (outcome !== "deepened") {
+				incompleteNote =
+					outcome === "failed"
+						? "\n[note: shallow history deepen failed; older commits past the boundary may be omitted]"
+						: "\n[note: shallow history boundary reached; older commits may be omitted]";
+				break;
+			}
+		}
 		if (res.code !== 0) return `git log failed: ${res.stderr.trim()}`;
 		const own = new Set(
 			opts.side === "head" ? (await git(this.repoPath, ["rev-list", `${this.base}..${this.head}`])).split("\n").filter(Boolean) : [],
@@ -248,14 +331,38 @@ export class RepoView {
 				return `${meta}\n    ${own.has(sha!) ? "[message hidden: commits in this change are reviewed by their code]" : subject}`;
 			})
 			.join("\n");
-		return truncate(out || "No commits.");
+		return `${truncate(out || "No commits.")}${incompleteNote}`;
 	}
 
 	async blame(rawPath: string, start: number, end: number, side: Side): Promise<string> {
 		const path = normalizePath(rawPath);
 		const last = Math.min(end, start + 199);
-		const res = await gitRaw(this.repoPath, ["blame", "-w", "--date=short", "-L", `${start},${last}`, this.sha(side), "--", path]);
-		return res.code === 0 ? truncate(res.stdout) : `git blame failed: ${res.stderr.trim()}`;
+		const runBlame = () =>
+			gitRaw(this.repoPath, ["blame", "-w", "--date=short", "-L", `${start},${last}`, this.sha(side), "--", path]);
+		let res: GitResult;
+		let incompleteNote = "";
+		while (true) {
+			if (this.activeDeepen) {
+				await this.activeDeepen;
+				continue;
+			}
+			// Snapshot generation and shallow boundaries BEFORE running git blame so a concurrent
+			// deepen cannot erase a boundary before inspection.
+			const genBefore = this.deepenGeneration;
+			const shallow = await readShallowCommits(this.repoPath);
+			res = await runBlame();
+			if (this.activeDeepen || this.deepenGeneration !== genBefore) continue;
+			if (res.code !== 0 || !hasShallowBoundaryInBlame(res.stdout, shallow)) break;
+			const outcome = await this.deepenHistoryOnce();
+			if (outcome !== "deepened") {
+				incompleteNote =
+					outcome === "failed"
+						? "\n[note: shallow history deepen failed; attribution for lines marked with '^' may be incomplete]"
+						: "\n[note: shallow history boundary reached; attribution for lines marked with '^' may be incomplete]";
+				break;
+			}
+		}
+		return res.code === 0 ? `${truncate(res.stdout)}${incompleteNote}` : `git blame failed: ${res.stderr.trim()}`;
 	}
 
 	/**
@@ -275,10 +382,30 @@ export class RepoView {
 			const res = await gitRaw(this.repoPath, ["show", "--no-textconv", "--end-of-options", spec]);
 			return res.code === 0 ? truncate(res.stdout) : `git show ${spec} failed: ${res.stderr.trim()}`;
 		}
-		if (!(await hasCommit(this.repoPath, spec))) return `Unknown commit ${spec}.`;
+		if (this.activeDeepen) await this.activeDeepen;
+		if (!(await hasCommit(this.repoPath, spec))) {
+			const shallow = await readShallowCommits(this.repoPath);
+			return shallow.size > 0
+				? `Unknown commit ${spec} (note: clone is shallow; older commits may lie past the shallow boundary).`
+				: `Unknown commit ${spec}.`;
+		}
+		const fullSha = (await revParse(this.repoPath, spec)).toLowerCase();
+		let shallow = await readShallowCommits(this.repoPath);
+		let incompleteNote = "";
+		while (shallow.has(fullSha)) {
+			const outcome = await this.deepenHistoryOnce();
+			if (outcome !== "deepened") {
+				incompleteNote =
+					outcome === "failed"
+						? "\n[note: shallow history deepen failed; commit is at the shallow boundary so its patch may be incomplete]"
+						: "\n[note: commit is at the shallow history boundary; its parent is absent so its patch may show whole files]";
+				break;
+			}
+			shallow = await readShallowCommits(this.repoPath);
+		}
 		const inBase = await isAncestor(this.repoPath, spec, this.base);
 		const format = inBase || showPrMessages ? "commit %H%nAuthor: %an%nDate:   %ad%n%n%B" : "commit %H%nAuthor: %an%nDate:   %ad%n%n[message hidden: commits in this change are reviewed by their code]";
 		const res = await gitRaw(this.repoPath, ["show", "--no-color", "--no-ext-diff", "--no-textconv", "--date=short", "--stat", "-p", `--format=${format}`, "--end-of-options", spec]);
-		return res.code === 0 ? truncate(res.stdout) : `git show failed: ${res.stderr.trim()}`;
+		return res.code === 0 ? `${truncate(res.stdout)}${incompleteNote}` : `git show failed: ${res.stderr.trim()}`;
 	}
 }

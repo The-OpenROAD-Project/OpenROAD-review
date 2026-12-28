@@ -352,6 +352,8 @@ describe("runGate end-to-end with fake fetch", () => {
 			);
 			writeFileSync(outputPath, "");
 
+			const HEAD_SHA = "deadbeef1234567890abcdef1234567890abcdef";
+			const BASE_SHA = "cafebabe567890abcdef1234567890abcdef1234";
 			const calls: RecordedRequest[] = [];
 			const fakeFetch: FetchFn = async (url, init) => {
 				const method = init?.method ?? "GET";
@@ -363,7 +365,13 @@ describe("runGate end-to-end with fake fetch", () => {
 				}
 				if (url.endsWith("/repos/org/repo/pulls/42")) {
 					// Draft PRs ARE allowed for /review
-					return jsonResponse({ number: 42, state: "open", draft: true, head: { sha: "deadbeef1234" } });
+					return jsonResponse({
+						number: 42,
+						state: "open",
+						draft: true,
+						head: { sha: HEAD_SHA },
+						base: { sha: BASE_SHA, ref: "main" },
+					});
 				}
 				if (url.endsWith("/repos/org/repo/issues/comments/555/reactions")) {
 					return jsonResponse({ id: 1, content: "eyes" }, 201);
@@ -397,7 +405,9 @@ describe("runGate end-to-end with fake fetch", () => {
 			expect(result).toMatchObject({
 				run: true,
 				prNumber: 42,
-				headSha: "deadbeef1234",
+				headSha: HEAD_SHA,
+				baseSha: BASE_SHA,
+				baseRef: "main",
 				commentId: 555,
 				checkRunId: 8888,
 				softDeadline: 2000,
@@ -407,7 +417,9 @@ describe("runGate end-to-end with fake fetch", () => {
 			const outputText = readFileSync(outputPath, "utf8");
 			expect(outputText).toContain("run=true\n");
 			expect(outputText).toContain("pr_number=42\n");
-			expect(outputText).toContain("head_sha=deadbeef1234\n");
+			expect(outputText).toContain(`head_sha=${HEAD_SHA}\n`);
+			expect(outputText).toContain(`base_sha=${BASE_SHA}\n`);
+			expect(outputText).toContain("base_ref=main\n");
 			expect(outputText).toContain("comment_id=555\n");
 			expect(outputText).toContain("check_run_id=8888\n");
 			// 25 minutes from second 1000: the soft limit is at two thirds.
@@ -420,7 +432,7 @@ describe("runGate end-to-end with fake fetch", () => {
 			const checkCall = calls.find((c) => c.url.endsWith("/check-runs"));
 			expect(checkCall?.body).toEqual({
 				name: "OpenROAD Review",
-				head_sha: "deadbeef1234",
+				head_sha: HEAD_SHA,
 				status: "in_progress",
 				details_url: "https://github.example.test/org/repo/actions/runs/999",
 			});

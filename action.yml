@@ -18,11 +18,11 @@ inputs:
     default: ""
   checkout_path:
     description: >-
-      Optional path to an already checked-out PR branch (fetch-depth 0),
-      relative to GITHUB_WORKSPACE. When empty, the action checks out the PR
-      head into _openroad-review-target. The PR checkout is untrusted: it must
-      be a subdirectory (not "." or the workspace root), and no step should run
-      inside it.
+      Optional path to an already checked-out PR branch (full or bounded shallow
+      checkout), relative to GITHUB_WORKSPACE. When empty, the action checks out
+      the PR head into _openroad-review-target. The PR checkout is untrusted: it
+      must be a subdirectory (not "." or the workspace root), and no step should
+      run inside it.
     required: false
     default: ""
   auto_review:
@@ -146,7 +146,8 @@ runs:
       with:
         repository: ${{ github.repository }}
         ref: ${{ steps.gate.outputs.head_sha }}
-        fetch-depth: 0
+        fetch-depth: 100
+        fetch-tags: false
         path: _openroad-review-target
         token: ${{ steps.app-token.outputs.token || inputs.github_token }}
         persist-credentials: false
@@ -171,6 +172,7 @@ runs:
         ACTION_PATH: ${{ github.action_path }}
         PR_NUMBER: ${{ steps.gate.outputs.pr_number }}
         HEAD_SHA: ${{ steps.gate.outputs.head_sha }}
+        BASE_SHA: ${{ steps.gate.outputs.base_sha }}
         SOFT_DEADLINE: ${{ steps.gate.outputs.soft_deadline }}
         DEADLINE: ${{ steps.gate.outputs.deadline }}
         INPUT_CHECKOUT_PATH: ${{ inputs.checkout_path }}
@@ -208,6 +210,9 @@ runs:
           # the timing, tokens, retries and errors of every model turn.
           "--trace"
         )
+        if [ -n "${BASE_SHA}" ]; then
+          args+=("--base-sha" "${BASE_SHA}")
+        fi
         if [ -n "${INPUT_PROFILE}" ]; then
           case "${INPUT_PROFILE}" in
             /*) profile_dir="${INPUT_PROFILE}" ;;

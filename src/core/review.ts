@@ -130,6 +130,7 @@ export async function review(input: ReviewInput): Promise<ReviewOutput> {
 		head: input.target.head,
 		checkoutDir: input.checkoutDir,
 		expectHead: input.expectHead,
+		deepen: input.target.deepen,
 	});
 	const engine: Engine =
 		engineName === "agy"
