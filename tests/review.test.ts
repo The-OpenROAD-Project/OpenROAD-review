@@ -8,7 +8,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai";
-import { ModelRuntime } from "@earendil-works/pi-coding-agent";
+import { defineTool, ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { renderMarkdown } from "../src/cli/render.ts";
 import { emptyUsage, modelRuntime, runPiStage, setModelRuntime, trackServiceTier } from "../src/core/agent.ts";
@@ -41,9 +41,6 @@ beforeAll(async () => {
 		Array.from({ length: 50 }, () => (context: unknown) => {
 			const text = JSON.stringify(context);
 			seenContexts.push(text);
-			if (text.lastIndexOf("Submitted. Stop now") > text.lastIndexOf("Rejected, fix")) {
-				return fauxAssistantMessage("Done.");
-			}
 			const needsHygiene = text.includes("## Hygiene checks");
 			// Exercise rejection retry once when hygiene checks are required.
 			if (needsHygiene && !text.includes("Rejected, fix")) {
@@ -216,8 +213,8 @@ test("a Google stage asks for its service tier and prices each call by the tier 
 		usageMetadata: { promptTokenCount: 100_000, candidatesTokenCount: 10_000, totalTokenCount: 110_000, serviceTier },
 	});
 	const answers = [
-		answer({ functionCall: { name: "submit", args: { ok: true } } }, "priority"),
-		answer({ text: "Done." }, "standard"),
+		answer({ functionCall: { name: "ping", args: {} } }, "priority"),
+		answer({ functionCall: { name: "submit", args: { ok: true } } }, "standard"),
 	];
 	globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
 		asked.push(JSON.parse(String(init?.body)).serviceTier);
@@ -231,7 +228,15 @@ test("a Google stage asks for its service tier and prices each call by the tier 
 			name: "review",
 			system: "s",
 			task: "t",
-			tools: [],
+			tools: [
+				defineTool({
+					name: "ping",
+					label: "Ping",
+					description: "Ping.",
+					parameters: Type.Object({}),
+					execute: async () => ({ content: [{ type: "text", text: "pong" }], details: {} }),
+				}),
+			],
 			output: Type.Object({ ok: Type.Boolean() }),
 			outputDescription: "Submit.",
 			model: { model: "google/gemini-4-neon", thinking: "high", serviceTier },

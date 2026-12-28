@@ -173,9 +173,9 @@ describe("soft stop", () => {
 		expect(run.usage.error).toBe("stage ended without a valid submit; last model error: 400 invalid request");
 	});
 
-	test("ends a closing turn that hangs after an accepted submit", async () => {
+	test("stops immediately after an accepted submit without running a closing turn", async () => {
 		const { run, turns, deadlineEvents } = await runScript([async () => submit(), hang], SOFT);
-		expect(turns).toHaveLength(2);
+		expect(turns).toHaveLength(1);
 		expect(run.output?.findings).toEqual([]);
 		expect({ early: run.stoppedEarly, error: run.usage.error, deadlineEvents }).toEqual({ early: false, error: undefined, deadlineEvents: 0 });
 	});
@@ -185,7 +185,7 @@ describe("soft stop", () => {
 		const limited = await runScript(replies, { soft: HOUR / 2, hard: HOUR });
 		const unlimited = await runScript(replies);
 		for (const { run, turns, deadlineEvents } of [limited, unlimited]) {
-			expect({ early: run.stoppedEarly, turns: turns.length, deadlineEvents }).toEqual({ early: false, turns: 4, deadlineEvents: 0 });
+			expect({ early: run.stoppedEarly, turns: turns.length, deadlineEvents }).toEqual({ early: false, turns: 3, deadlineEvents: 0 });
 		}
 		// The model sees the same request, except for ids, times and the temporary directory.
 		const seen = (run: typeof limited) =>
@@ -253,8 +253,10 @@ describe("a model that does not answer the soft stop", () => {
 	test("does not wait for the retry delay after a provider error", async () => {
 		const overloaded: Reply = async () => fauxAssistantMessage([], { stopReason: "error", errorMessage: "503 overloaded" });
 		const started = performance.now();
-		const { run, transcript } = await runScript([overloaded, async () => submit()], SHORT);
-		expect(performance.now() - started).toBeLessThan(4_000); // The first retry delay is 5 s.
+		const { run, turns, transcript } = await runScript([overloaded, async () => submit()], SHORT);
+		expect(performance.now() - started).toBeLessThan(1_500); // The first retry delay is 2 s.
+		expect(turns).toHaveLength(2);
+		expect(turns[1]!.seen).toContain(LAST_CALL);
 		expect(run.output?.findings).toEqual([]);
 		expect(run.stoppedEarly).toBe(true);
 		expect(transcript).toContain("503 overloaded");
@@ -293,9 +295,6 @@ describe("turn log", () => {
 			"request 2.2",
 			"response 2.2",
 			"turn 2.2",
-			"request 3.1",
-			"response 3.1",
-			"turn 3.1",
 		]);
 		const [first, failed] = log.filter((e) => e.type === "turn");
 		expect(first!.wait_seconds).toBeGreaterThanOrEqual(0.3);
@@ -304,7 +303,7 @@ describe("turn log", () => {
 		expect(first!.tokens.output).toBeGreaterThan(0);
 		expect(first!.error).toBeUndefined();
 		expect(failed!.error).toBe("503 overloaded");
-		expect(log.find((e) => e.type === "retry")).toMatchObject({ retry: 1, max_retries: 8, delay_seconds: 5, error: "503 overloaded" });
+		expect(log.find((e) => e.type === "retry")).toMatchObject({ retry: 1, max_retries: 8, delay_seconds: 2, error: "503 overloaded" });
 		// pi drops the failed request from its own message list.
 		expect(transcript).toContain("503 overloaded");
 	}, 20_000);
@@ -553,5 +552,5 @@ describe("command line", () => {
 		]) {
 			expect(await spawn(...args, ...pastLimits).proc.exited).toBe(1);
 		}
-	});
+	}, 30_000);
 });

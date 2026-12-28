@@ -118,9 +118,9 @@ export class DeadlineGuard {
 	}
 
 	/**
-	 * Call when `submit` is accepted. After the soft stop it ends the run, because
-	 * the model's closing turn adds nothing and could outlast the hard stop, which
-	 * would lose a finished review.
+	 * Call when `submit` is accepted. Latches `stoppedEarly` before the caller
+	 * clears the steering queue and aborts the session so pi skips any closing
+	 * or post-submit compaction turn.
 	 */
 	accepted(): void {
 		if (this.submittedEarly !== undefined) return;

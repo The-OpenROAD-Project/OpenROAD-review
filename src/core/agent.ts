@@ -8,6 +8,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
+import { type AssistantMessage, createAssistantMessageEventStream } from "@earendil-works/pi-ai";
 import {
 	type AgentSession,
 	createAgentSession,
@@ -22,7 +23,12 @@ import type { Static, TSchema } from "typebox";
 import { type Deadline, DeadlineGuard } from "./deadline.ts";
 import type { EngineName, StageUsage } from "./schema.ts";
 import { isCiEnvironment, submitTool } from "./tools.ts";
-import { type TurnEvent, TurnLog } from "./turn-log.ts";
+import { isMeaningfulOutputEvent, type TurnEvent, TurnLog } from "./turn-log.ts";
+
+/** Initial no-meaningful-output TTFT stall watchdog threshold (55s, inside the 45-60s target window). */
+export const DEFAULT_TTFT_TIMEOUT_MS = 55_000;
+/** Initial retry backoff delay for transient provider errors and TTFT stalls. */
+export const RETRY_BASE_DELAY_MS = 2_000;
 
 export type ThinkingLevel = "off" | "low" | "medium" | "high";
 
@@ -51,6 +57,10 @@ export interface StageSpec<S extends TSchema> {
 	model: ModelChoice;
 	/** Limits the stage works toward; pi only. */
 	deadline?: Deadline;
+	/** Abort and retry a model request that produces no meaningful output within this many ms. Default 55s. */
+	ttftTimeoutMs?: number;
+	/** Initial retry backoff in ms (default 2s). */
+	retryBaseDelayMs?: number;
 }
 
 export interface StageRun<S extends TSchema> {
@@ -303,6 +313,164 @@ function toolResultText(result: unknown): string {
 	return typeof result === "string" ? result : JSON.stringify(result ?? "");
 }
 
+type StreamFn = AgentSession["agent"]["streamFunction"];
+
+function emptyAssistantError(
+	model: { api: AssistantMessage["api"]; provider: string; id: string },
+	stopReason: "error" | "aborted",
+	errorMessage: string,
+	partial?: AssistantMessage,
+): AssistantMessage {
+	return {
+		role: "assistant",
+		content: stopReason === "aborted" && partial ? [...partial.content] : [],
+		api: model.api,
+		provider: model.provider,
+		model: model.id,
+		usage: partial?.usage ?? {
+			input: 0,
+			output: 0,
+			cacheRead: 0,
+			cacheWrite: 0,
+			totalTokens: 0,
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+		},
+		stopReason,
+		errorMessage,
+		timestamp: Date.now(),
+	};
+}
+
+const MAX_TTFT_ESCALATION = 4;
+
+/**
+ * Wraps a pi StreamFn with a no-output TTFT stall watchdog. If no meaningful
+ * output arrives before the current threshold (starting at `timeoutMs`, doubling
+ * up to 4x on consecutive stalls so slow responses still succeed, and resetting
+ * on meaningful output), the underlying request is aborted on a per-request
+ * AbortController and surfaced as a retryable timeout error so pi retries on a
+ * fresh connection. Outer aborts settle the stream immediately as `aborted`
+ * without waiting on a hung provider transport.
+ */
+export function withTtftWatchdog(baseStreamFn: StreamFn, timeoutMs: number): StreamFn {
+	if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) return baseStreamFn;
+	let consecutiveStalls = 0;
+
+	return (model, context, options) => {
+		const out = createAssistantMessageEventStream();
+		const reqAbort = new AbortController();
+		const outerSignal = options?.signal;
+		const limitMs = timeoutMs * Math.min(MAX_TTFT_ESCALATION, 2 ** consecutiveStalls);
+
+		let gotOutput = false;
+		let settled = false;
+		let latestPartial: AssistantMessage | undefined;
+		let timer: ReturnType<typeof setTimeout> | undefined;
+
+		const cleanup = () => {
+			if (timer !== undefined) {
+				clearTimeout(timer);
+				timer = undefined;
+			}
+			outerSignal?.removeEventListener("abort", onOuterAbort);
+		};
+
+		const settleError = (reason: "error" | "aborted", message: string) => {
+			if (settled) return;
+			settled = true;
+			cleanup();
+			const errMsg = emptyAssistantError(model, reason, message, latestPartial);
+			out.push({ type: "error", reason, error: errMsg });
+			out.end(errMsg);
+		};
+
+		const onOuterAbort = () => {
+			reqAbort.abort(outerSignal?.reason);
+			settleError("aborted", "Aborted");
+		};
+
+		if (outerSignal?.aborted) {
+			reqAbort.abort(outerSignal.reason);
+			settleError("aborted", "Aborted");
+			return out;
+		}
+		outerSignal?.addEventListener("abort", onOuterAbort, { once: true });
+
+		timer = setTimeout(() => {
+			if (gotOutput || settled || outerSignal?.aborted) return;
+			consecutiveStalls++;
+			const secs = Math.round(limitMs / 100) / 10;
+			const msg = `TTFT timeout: no output received within ${secs}s`;
+			reqAbort.abort(new Error(msg));
+			settleError("error", msg);
+		}, limitMs);
+
+		// Guard provider callbacks so a late event from a timed-out/aborted attempt
+		// cannot mutate shared per-stage state (such as service-tier tracking) on a retry.
+		const origOnPayload = options?.onPayload;
+		const origOnProviderStreamEvent = options?.onProviderStreamEvent;
+		const guardedOptions: typeof options = {
+			...options,
+			signal: reqAbort.signal,
+			...(origOnPayload
+				? { onPayload: (...args) => (settled ? undefined : origOnPayload(...args)) }
+				: {}),
+			...(origOnProviderStreamEvent
+				? {
+						onProviderStreamEvent: (...args) => {
+							if (!settled) origOnProviderStreamEvent(...args);
+						},
+					}
+				: {}),
+		};
+
+		void (async () => {
+			try {
+				const inner = await baseStreamFn(model, context, guardedOptions);
+				// Prevent unhandled rejection if inner fails after we already settled `out`.
+				inner.result().catch(() => {});
+				if (settled) return;
+				for await (const event of inner) {
+					if (settled) break;
+					if ("partial" in event && event.partial) latestPartial = event.partial;
+					if (!gotOutput && isMeaningfulOutputEvent(event)) {
+						gotOutput = true;
+						consecutiveStalls = 0;
+						if (timer !== undefined) {
+							clearTimeout(timer);
+							timer = undefined;
+						}
+					}
+					out.push(event);
+					if (event.type === "done" || event.type === "error") {
+						settled = true;
+						cleanup();
+						out.end();
+						break;
+					}
+				}
+				if (!settled) {
+					const finalMsg = await inner.result();
+					if (!settled) {
+						settled = true;
+						cleanup();
+						out.end(finalMsg);
+					}
+				}
+			} catch (err) {
+				if (!settled) {
+					const reason = outerSignal?.aborted ? "aborted" : "error";
+					settleError(reason, err instanceof Error ? err.message : String(err));
+				}
+			} finally {
+				cleanup();
+			}
+		})();
+
+		return out;
+	};
+}
+
 /** Runs one stage as one pi agent session. Nothing from the user's pi setup is loaded. */
 export async function runPiStage<S extends TSchema>(spec: StageSpec<S>, onEvent?: (e: StageEvent) => void): Promise<StageRun<S>> {
 	const started = performance.now();
@@ -331,11 +499,21 @@ export async function runPiStage<S extends TSchema>(spec: StageSpec<S>, onEvent?
 				sessionManager: SessionManager.inMemory(cwd),
 				settingsManager: SettingsManager.inMemory({
 					compaction: { enabled: true },
-					// Provider overload (e.g. Gemini 503 "high demand") can last minutes;
-					// back off (pi caps each delay at a minute) instead of giving up.
-					retry: { enabled: true, maxRetries: 8, baseDelayMs: 5000 },
+					// Provider overload (e.g. Gemini 503 "high demand") or a TTFT stall retries
+					// quickly at first (2s, 4s, 8s...) and caps at 60s across 8 attempts.
+					retry: { enabled: true, maxRetries: 8, baseDelayMs: spec.retryBaseDelayMs ?? RETRY_BASE_DELAY_MS },
 				}),
 			});
+			session.agent.streamFunction = withTtftWatchdog(
+				session.agent.streamFunction,
+				spec.ttftTimeoutMs ?? DEFAULT_TTFT_TIMEOUT_MS,
+			);
+			const prevFinishTurn = session.agent.finishTurn;
+			session.agent.finishTurn = async (turn, signal) => {
+				if (submit.result() !== undefined) return { action: "end" as const };
+				const decision = await prevFinishTurn?.(turn, signal);
+				return decision || undefined;
+			};
 			const tier =
 				spec.model.serviceTier && model.provider === "google"
 					? trackServiceTier(session.agent, spec.model.serviceTier, usage, model.cost)
@@ -354,7 +532,11 @@ export async function runPiStage<S extends TSchema>(spec: StageSpec<S>, onEvent?
 					} else if (event.type === "tool_execution_end" && event.isError) {
 						onEvent?.({ type: "tool_error", stage: spec.name, tool: event.toolName, message: toolResultText(event.result) });
 					} else if (event.type === "tool_execution_end" && event.toolName === submit.tool.name && submit.result() !== undefined) {
+						// Latch stoppedEarly before clearing any unread steering message, then
+						// abort the session so pi skips post-run compaction and closing turns.
 						guard?.accepted();
+						session.clearQueue();
+						void session.abort();
 					} else if (event.type === "message_end" && event.message.role === "assistant") {
 						for (const block of event.message.content) {
 							if (block.type === "thinking" && block.thinking.trim() && !block.redacted)
