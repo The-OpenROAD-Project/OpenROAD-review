@@ -410,6 +410,37 @@ describe.skipIf(process.platform !== "linux")("review step script", () => {
 		expect(readFileSync(out, "utf8")).toBe("inherited-key|inherited-proj|us-central1");
 	});
 
+	test("action and reusable workflow declare and forward optional labels input", async () => {
+		expect(action.inputs.labels?.default).toBe("");
+		expect(reviewStep.env?.INPUT_LABELS).toBe("${{ inputs.labels }}");
+
+		const reusable = readYaml<{
+			on: { workflow_call: { inputs: Record<string, { default: unknown }> } };
+			jobs: { review: { steps: Step[] } };
+		}>(".github/workflows/pr-review.yml");
+		expect(reusable.on.workflow_call.inputs.labels?.default).toBe("");
+		const step = reusable.jobs.review.steps.find((s) => s.id === "review")!;
+		expect(step.with?.labels).toBe("${{ inputs.labels }}");
+
+		// Empty labels omits --labels; multiline labels stays intact as one --labels= CLI argument.
+		const out = join(dir, "labels-arg");
+		const captureScript = `
+for arg in "$@"; do
+  case "$arg" in
+    --labels=*)
+      printf "%s" "\${arg#--labels=}" > '${out}'
+      ;;
+  esac
+done
+`;
+		await execStep(captureScript, 60);
+		expect(await Bun.file(out).exists()).toBe(false);
+
+		const multiline = "-bug: Fixes a crash\nMemory: Memory reduction";
+		await execStep(captureScript, 60, { extraEnv: { INPUT_LABELS: multiline } });
+		expect(readFileSync(out, "utf8")).toBe(multiline);
+	});
+
 	test("does not report a failed or killed review as a timeout", async () => {
 		expect(await runStep("kill -KILL $$", 60)).toEqual({ code: 137, timedOut: false });
 		expect(await runStep("exit 1", 60)).toEqual({ code: 1, timedOut: false });

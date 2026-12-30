@@ -79,6 +79,7 @@ export function renderMarkdown(r: RunResult): string {
 	];
 	if (r.discovered_docs.length) metaLines.push(`- **Repo docs:** ${r.discovered_docs.join(", ")}`);
 	if (r.discovered_skills.length) metaLines.push(`- **Repo skills:** ${r.discovered_skills.join(", ")}`);
+	if (r.labels?.length) metaLines.push(`- **Suggested labels:** ${r.labels.join(", ")}`);
 
 	const out: string[] = [
 		`# ${heading.trim()}`,
@@ -134,6 +135,7 @@ export function renderSummary(r: RunResult, reviewPath: string): string {
 		`Merge assessment: ${a ? `${a.verdict} (risk ${a.risk})` : "none (review incomplete)"}.`,
 		`${r.findings.filter((f) => f.kind === "bug").length} bug(s), ${r.findings.filter((f) => f.kind === "question").length} question(s), ${r.hygiene.filter((h) => h.status === "flag").length} hygiene flag(s). $${r.totals.cost_usd.toFixed(2)}, ${r.totals.seconds}s.`,
 	];
+	if (r.labels?.length) lines.push(`Suggested labels: ${r.labels.join(", ")}.`);
 	if (r.stopped_early) lines.push(`Stopped early: ${STOPPED_EARLY_NOTICE}`);
 	for (const f of r.findings) lines.push(`  ${f.id} ${f.kind} [${f.severity}] ${where(f.locations[0]!)}: ${f.title}`);
 	lines.push("", `Draft: ${reviewPath}`);

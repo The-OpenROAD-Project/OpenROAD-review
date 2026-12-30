@@ -3,6 +3,7 @@
  * independent of terminal and output files so a CLI, a benchmark, or a CI
  * runner can drive it.
  */
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { discoverRepoContext, formatRepoContext, partitionRepoSkills } from "../source/repo-context.ts";
@@ -17,12 +18,14 @@ import {
 } from "./agent.ts";
 import { AgyEngine } from "./agy.ts";
 import type { Deadline } from "./deadline.ts";
+import { formatLabelsPromptSection, type LabelSpec, normalizeSelectedLabels } from "./labels.ts";
 import { ENGINE_PROMPTS_DIR, fingerprint, matchesAny, notesFor, type Profile } from "./profile.ts";
 import {
 	type EngineName,
 	type RunResult,
 	type Severity,
 	SoloOutput,
+	SoloOutputBase,
 	type StageUsage,
 	type ToolsMode,
 } from "./schema.ts";
@@ -58,6 +61,8 @@ export interface ReviewInput {
 	allowExec?: boolean;
 	/** Load in-repo docs/skills from `head` instead of `base`. Default false (base only, safe against PR prompt injection). */
 	trustHeadDocs?: boolean;
+	/** Optional candidate PR labels the reviewer may select from. Empty disables labeling. */
+	labels?: LabelSpec[];
 	/** When the reviewer must submit what it has verified, and when the caller kills the process. pi only. */
 	deadline?: Deadline;
 	onEvent?: (e: StageEvent) => void;
@@ -222,6 +227,17 @@ async function reviewWith(
 		profile && profile.hygieneChecks.length > 0
 			? `\n## Hygiene checks\n\nReport every check exactly once in \`hygiene\`, by its id, as \`ok\`, \`flag\` or \`n/a\` with a one-sentence note.\n\n${profile.hygiene}`
 			: "";
+	const labelSpecs = input.labels ?? [];
+	const labelsSection = formatLabelsPromptSection(labelSpecs);
+	const hasHygiene = Boolean(profile && profile.hygieneChecks.length > 0);
+	const hasLabels = labelSpecs.length > 0;
+	const outputParts = ["your merge assessment", "verified findings"];
+	if (hasHygiene) outputParts.push("one item per hygiene check");
+	if (hasLabels) outputParts.push("any applicable labels from the candidate list");
+	const outputDescription =
+		outputParts.length === 2
+			? `Submit ${outputParts[0]} and ${outputParts[1]}.`
+			: `Submit ${outputParts.slice(0, -1).join(", ")}, and ${outputParts.at(-1)}.`;
 
 	let resetReadCache: (() => void) | undefined;
 	const tools = reviewTools(workspace, {
@@ -240,23 +256,29 @@ async function reviewWith(
 			system,
 			task: [
 				fill(prompt("solo.md"), { briefs, hygiene_section: hygieneSection }),
+				...(labelsSection ? [labelsSection] : []),
 				`## The author's description\n\n${untrusted}`,
 				change,
 			].join("\n\n"),
 			tools,
-			output: SoloOutput,
-			outputDescription:
-				profile && profile.hygieneChecks.length > 0
-					? "Submit your merge assessment, verified findings, and one item per hygiene check."
-					: "Submit your merge assessment and verified findings.",
-			check: (s, stoppedEarly) => {
+			output: hasLabels ? SoloOutput : SoloOutputBase,
+			outputDescription,
+			check: (s: SoloOutput, stoppedEarly) => {
 				const problems: string[] = [];
 				const problem = assessmentProblem(s, stoppedEarly);
 				if (problem) problems.push(problem);
-				if (profile && profile.hygieneChecks.length > 0) {
+				if (hasHygiene && profile) {
 					const seen = (s.hygiene ?? []).map((i) => i.check);
 					const missing = profile.hygieneChecks.filter((c) => !seen.includes(c));
 					if (missing.length) problems.push(`missing hygiene checks: ${missing.join(", ")}`);
+				}
+				if (hasLabels && !stoppedEarly) {
+					const { invalid } = normalizeSelectedLabels(s.labels, labelSpecs);
+					if (invalid.length > 0) {
+						problems.push(
+							`unknown label(s): ${invalid.join(", ")}; choose only from: ${labelSpecs.map((l) => l.name).join(", ")}`,
+						);
+					}
 				}
 				return problems.length ? problems.join("; ") : undefined;
 			},
@@ -278,6 +300,15 @@ async function reviewWith(
 			SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity],
 	);
 
+	const selectedLabels = hasLabels
+		? normalizeSelectedLabels((run.output as SoloOutput | undefined)?.labels, labelSpecs).valid
+		: undefined;
+
+	const baseFingerprint = profile?.fingerprint ?? fingerprint([ENGINE_PROMPTS_DIR]);
+	const profileFingerprint = hasLabels
+		? createHash("sha256").update(baseFingerprint).update("\0").update(labelsSection).digest("hex").slice(0, 12)
+		: baseFingerprint;
+
 	const finishedAt = new Date();
 	const toolsMode: ToolsMode = allowExec ? "local-exec" : "read-only";
 	const result: RunResult = {
@@ -286,7 +317,7 @@ async function reviewWith(
 		engine: engine.name,
 		tools_mode: toolsMode,
 		profile: profile?.name,
-		profile_fingerprint: profile?.fingerprint ?? fingerprint([ENGINE_PROMPTS_DIR]),
+		profile_fingerprint: profileFingerprint,
 		discovered_docs: repoCtx.docs.map((d) => d.path),
 		discovered_skills: repoCtx.skills.map((s) => s.name),
 		started_at: startedAt.toISOString(),
@@ -307,6 +338,7 @@ async function reviewWith(
 		merge_assessment: run.output?.merge_assessment,
 		findings: rawFindings.map((f, i) => ({ id: `F${i + 1}`, ...f })),
 		hygiene: run.output?.hygiene ?? [],
+		...(selectedLabels !== undefined ? { labels: selectedLabels } : {}),
 		usage,
 		totals: {
 			input_tokens: usage.reduce((s, u) => s + u.input_tokens, 0),

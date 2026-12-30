@@ -59,6 +59,13 @@ inputs:
     description: Optional profile name or path. Empty means zero-config (in-repo docs and skills only).
     required: false
     default: ""
+  labels:
+    description: >-
+      Optional allowlist of extra PR labels the reviewer may add when posting
+      (comma- or newline-separated; put each "name: description" hint on its
+      own line). Empty disables PR labeling.
+    required: false
+    default: ""
   post:
     description: Post findings as a PR COMMENT review with inline comments. Set to "false" for a dry run.
     required: false
@@ -199,6 +206,7 @@ runs:
         INPUT_THINKING: ${{ inputs.thinking }}
         INPUT_SERVICE_TIER: ${{ inputs.service_tier }}
         INPUT_PROFILE: ${{ inputs.profile }}
+        INPUT_LABELS: ${{ inputs.labels }}
         INPUT_POST: ${{ inputs.post }}
         INPUT_TIMEOUT_MINUTES: ${{ inputs.timeout_minutes }}
       # Bun reads .env and bunfig.toml from its working directory, so never run
@@ -241,6 +249,9 @@ runs:
             *) profile_dir="${GITHUB_WORKSPACE}/${INPUT_PROFILE}" ;;
           esac
           args+=("--profile" "${profile_dir}")
+        fi
+        if [ -n "${INPUT_LABELS}" ]; then
+          args+=("--labels=${INPUT_LABELS}")
         fi
         if [ "${INPUT_POST}" = "true" ]; then
           args+=("--post")

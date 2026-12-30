@@ -1,7 +1,9 @@
 /**
  * The data contracts of a review run. The solo reviewer reports through a
- * `submit` tool whose parameters are `SoloOutput`, validated before returning.
- * `RunResult` is what `review()` returns and what `findings.json` holds.
+ * `submit` tool whose parameters are `SoloOutputBase` by default (or
+ * `SoloOutput` when candidate PR labels are configured), validated before
+ * returning. `RunResult` is what `review()` returns and what `findings.json`
+ * holds.
  */
 import { type Static, Type } from "typebox";
 
@@ -136,10 +138,21 @@ export const MergeAssessment = Type.Object({
 });
 export type MergeAssessment = Static<typeof MergeAssessment>;
 
-export const SoloOutput = Type.Object({
+export const SoloOutputBase = Type.Object({
 	merge_assessment: MergeAssessment,
 	findings: Type.Array(Type.Omit(Finding, ["id"])),
 	hygiene: Type.Optional(Type.Array(HygieneItem)),
+});
+export type SoloOutputBase = Static<typeof SoloOutputBase>;
+
+export const SoloOutput = Type.Object({
+	...SoloOutputBase.properties,
+	labels: Type.Optional(
+		Type.Array(Type.String(), {
+			description:
+				"Optional extra PR labels chosen strictly from the configured candidate label list. Omit or return [] when none apply.",
+		}),
+	),
 });
 export type SoloOutput = Static<typeof SoloOutput>;
 
@@ -170,6 +183,8 @@ export const RunResult = Type.Object({
 	merge_assessment: Type.Optional(MergeAssessment),
 	findings: Type.Array(Finding),
 	hygiene: Type.Array(HygieneItem),
+	/** Labels chosen from the configured allowlist; absent when labeling was not configured. */
+	labels: Type.Optional(Type.Array(Type.String())),
 	usage: Type.Array(StageUsage),
 	totals: Type.Object({
 		input_tokens: Type.Integer(),

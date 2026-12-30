@@ -101,6 +101,7 @@ uploads it. A direct caller needs an upload step with `if: always()`.
 | `thinking` | `high` | `off`, `low`, `medium`, `high`. |
 | `service_tier` | `priority` | `standard` or `priority`, for `google/*` models only. Google serves priority requests before standard ones, at 1.8 times the standard price per token for Gemini 4 Neon. Priority requests can still fail when the model is overloaded. Set `standard` for a Google model without a priority tier. The job log and summary show the tier that Google used for each model call. |
 | `profile` | empty | Optional profile overlay; empty means in-repo docs and skills only. |
+| `labels` | empty | Optional allowlist of extra PR labels the reviewer may add when posting (comma- or newline-separated; put each `name: description` hint on its own line). Empty disables PR labeling. |
 | `post` | `"true"` | `"false"` runs a dry run that only writes `review.md` and `findings.json`. |
 | `timeout_minutes` | `"45"` | Minutes from the start of the action until it stops the review and posts a timeout notice. The reviewer is asked to submit after two thirds of it (see [Time limits](#time-limits)). The PR checkout counts, but only the job's `timeout-minutes` can stop a checkout that hangs. Set that job limit at least 5 higher, plus the time of any earlier steps. With `app_id`, keep the job limit at 55 or below, because the App token expires after one hour. |
 | `github_token` | `github.token` | Fallback token when `app_id` is empty. Needs `contents: read`, `pull-requests: write`, `checks: write`, `issues: write`. |
@@ -263,7 +264,7 @@ Repositories with synced forks can pass
 comments.
 
 Inputs: `pr_number` (optional string override), `auto_review` (default `true`),
-`app_id`, `model`, `thinking`, `service_tier`, `profile`, `post`, `runs_on`
+`app_id`, `model`, `thinking`, `service_tier`, `profile`, `labels`, `post`, `runs_on`
 (default `ubuntu-latest`, used for both the `gate` and `review` jobs). On
 self-hosted runners, superseding a running review needs a second free runner. Each review may take 45 minutes, in a 55-minute job. The workflow runs the action
 from its own commit, so the ref you call it at is the version you get. Secrets:
@@ -333,3 +334,9 @@ authenticate in your job and call the composite action directly with
   top of the review is text only. Nothing merges or approves on it, and its
   prose is defused like the rest of the review. A pull request can try to steer
   the reviewer towards `auto-merge`, so treat the call as one input, not a gate.
+- **Allowlist-only PR labels:** PR labeling is off unless the caller passes a
+  `labels` allowlist from the base-branch workflow. Submitted labels are checked
+  against that allowlist and intersected with labels that already exist in the
+  repository, so the bot never creates new labels, never removes existing
+  labels, and cannot be steered into applying status or workflow labels outside
+  the allowlist. Labels are applied only when `post` is `"true"`.
