@@ -38,6 +38,11 @@ on:
         required: false
         type: string
         default: ""
+      labels:
+        description: Optional allowlist of extra PR labels to assign when posting (comma- or newline-separated)
+        required: false
+        type: string
+        default: ""
       post:
         description: Post findings as a GitHub PR COMMENT review with inline comments
         required: false
@@ -165,6 +170,7 @@ jobs:
           thinking: ${{ inputs.thinking }}
           service_tier: ${{ inputs.service_tier }}
           profile: ${{ inputs.profile }}
+          labels: ${{ inputs.labels }}
           post: ${{ inputs.post }}
           gemini_api_key: ${{ secrets.GEMINI_API_KEY }}
           google_cloud_api_key: ${{ secrets.GOOGLE_CLOUD_API_KEY }}

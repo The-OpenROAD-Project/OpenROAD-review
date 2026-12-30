@@ -5,6 +5,8 @@
  * comments; the merge assessment, off-diff findings and flagged hygiene items
  * go in the review body. The assessment is advisory text, never an approval.
  */
+import { renameSync, writeFileSync } from "node:fs";
+import { matchLabelAllowlist } from "../core/labels.ts";
 import {
 	type Finding,
 	formatMergeAssessment,
@@ -404,25 +406,63 @@ export class PostReviewError extends Error {
 	}
 }
 
+export interface GhApiRunOptions {
+	stdin?: string;
+	timeoutMs?: number;
+}
+
+export type GhApiRunner = (
+	args: string[],
+	opts?: GhApiRunOptions,
+) => Promise<{ stdout: string; stderr: string; code: number }>;
+
+async function defaultGhApiRunner(
+	args: string[],
+	opts: GhApiRunOptions = {},
+): Promise<{ stdout: string; stderr: string; code: number }> {
+	const proc = Bun.spawn(["gh", "api", ...args], {
+		...(opts.stdin !== undefined ? { stdin: new Blob([opts.stdin]) } : {}),
+		stdout: "pipe",
+		stderr: "pipe",
+	});
+	let timedOut = false;
+	const timer =
+		opts.timeoutMs !== undefined && opts.timeoutMs > 0
+			? setTimeout(() => {
+					timedOut = true;
+					try {
+						proc.kill();
+					} catch {
+						// process already exited
+					}
+				}, opts.timeoutMs)
+			: undefined;
+	try {
+		const [stdout, stderr, code] = await Promise.all([
+			new Response(proc.stdout).text(),
+			new Response(proc.stderr).text(),
+			proc.exited,
+		]);
+		if (timedOut) {
+			return { stdout, stderr: stderr || `timed out after ${opts.timeoutMs}ms`, code: 124 };
+		}
+		return { stdout, stderr, code };
+	} finally {
+		if (timer) clearTimeout(timer);
+	}
+}
+
 /** Posts the review payload to GitHub via `gh api` (no shell). */
 export async function postPullRequestReview(
 	repo: string,
 	pr: number,
 	payload: PullRequestReviewPayload,
+	runGh: GhApiRunner = defaultGhApiRunner,
 ): Promise<PostedPullRequestReview> {
-	const proc = Bun.spawn(
-		["gh", "api", `repos/${repo}/pulls/${pr}/reviews`, "--method", "POST", "--input", "-"],
-		{
-			stdin: new Blob([JSON.stringify(payload)]),
-			stdout: "pipe",
-			stderr: "pipe",
-		},
+	const { stdout, stderr, code } = await runGh(
+		[`repos/${repo}/pulls/${pr}/reviews`, "--method", "POST", "--input", "-"],
+		{ stdin: JSON.stringify(payload) },
 	);
-	const [stdout, stderr, code] = await Promise.all([
-		new Response(proc.stdout).text(),
-		new Response(proc.stderr).text(),
-		proc.exited,
-	]);
 	if (code !== 0) {
 		// gh prints the status line on stderr and GitHub's error body (the reason)
 		// on stdout; keep both.
@@ -441,4 +481,95 @@ export async function postPullRequestReview(
 		// ignore non-JSON output
 	}
 	return { id, nodeId, url, inlineCount: payload.comments.length };
+}
+
+/** Atomically writes `posted.json` so a kill during optional labeling never loses the receipt. */
+export function writePostedReceipt(path: string, posted: PostedPullRequestReview, labels?: string[]): void {
+	const receipt = {
+		review_id: posted.id,
+		node_id: posted.nodeId,
+		url: posted.url,
+		inline_count: posted.inlineCount,
+		...(labels !== undefined ? { labels } : {}),
+	};
+	writeFileSync(`${path}.tmp`, `${JSON.stringify(receipt, null, 2)}\n`);
+	renameSync(`${path}.tmp`, path);
+}
+
+export interface AppliedLabelsResult {
+	applied: string[];
+	missing: string[];
+}
+
+/**
+ * Intersects requested labels with existing repository labels (case-insensitively),
+ * returning canonical repository label names to apply and any names not found.
+ */
+export function filterExistingRepoLabels(
+	labels: readonly string[],
+	repoLabels: readonly string[],
+): AppliedLabelsResult {
+	const { valid, invalid } = matchLabelAllowlist(labels, repoLabels);
+	return { applied: valid, missing: invalid };
+}
+
+/** Lists existing label names in a GitHub repository via `gh api` (no shell). */
+export async function fetchRepositoryLabels(
+	repo: string,
+	opts: { runGh?: GhApiRunner; timeoutMs?: number } = {},
+): Promise<string[]> {
+	const runGh = opts.runGh ?? defaultGhApiRunner;
+	const { stdout, stderr, code } = await runGh(
+		["--paginate", "--slurp", `repos/${repo}/labels?per_page=100`],
+		{ timeoutMs: opts.timeoutMs },
+	);
+	if (code !== 0) {
+		const detail = [stderr.trim(), stdout.trim()].filter(Boolean).join(" ");
+		throw new Error(`gh api repos/${repo}/labels failed (exit ${code}): ${detail}`);
+	}
+	const pages = JSON.parse(stdout) as Array<Array<{ name?: unknown }>>;
+	const names: string[] = [];
+	for (const page of pages) {
+		if (!Array.isArray(page)) continue;
+		for (const item of page) {
+			if (typeof item?.name === "string" && item.name) names.push(item.name);
+		}
+	}
+	return names;
+}
+
+/**
+ * Adds labels to a pull request via `gh api` (additive only; never removes
+ * existing labels and never creates labels that do not already exist in `repo`).
+ */
+export async function addPullRequestLabels(
+	repo: string,
+	pr: number,
+	labels: readonly string[],
+	opts: { runGh?: GhApiRunner; timeoutMs?: number } = {},
+): Promise<AppliedLabelsResult> {
+	if (labels.length === 0) return { applied: [], missing: [] };
+	const runGh = opts.runGh ?? defaultGhApiRunner;
+	const startedAt = Date.now();
+	const remainingMs = () => {
+		if (opts.timeoutMs === undefined) return undefined;
+		return Math.max(1, opts.timeoutMs - (Date.now() - startedAt));
+	};
+	const repoLabels = await fetchRepositoryLabels(repo, { runGh, timeoutMs: remainingMs() });
+	const filtered = filterExistingRepoLabels(labels, repoLabels);
+	if (filtered.applied.length === 0) return filtered;
+
+	const postTimeout = remainingMs();
+	if (opts.timeoutMs !== undefined && Date.now() - startedAt >= opts.timeoutMs) {
+		throw new Error(`gh api repos/${repo}/issues/${pr}/labels timed out after ${opts.timeoutMs}ms`);
+	}
+	const { stdout, stderr, code } = await runGh(
+		[`repos/${repo}/issues/${pr}/labels`, "--method", "POST", "--input", "-"],
+		{ stdin: JSON.stringify({ labels: filtered.applied }), timeoutMs: postTimeout },
+	);
+	if (code !== 0) {
+		const detail = [stderr.trim(), stdout.trim()].filter(Boolean).join(" ");
+		throw new Error(`gh api repos/${repo}/issues/${pr}/labels failed (exit ${code}): ${detail}`);
+	}
+	return filtered;
 }

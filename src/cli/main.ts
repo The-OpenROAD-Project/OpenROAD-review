@@ -7,16 +7,19 @@ import { runBench } from "../bench/bench.ts";
 import { compareRuns } from "../bench/compare.ts";
 import { OPENROAD_REVIEW_HOME, resolveModel } from "../core/agent.ts";
 import { DeadlineExpiredError, parseDeadline } from "../core/deadline.ts";
+import { parseLabelSpecs } from "../core/labels.ts";
 import { loadProfile, type Profile } from "../core/profile.ts";
 import { review, TOOL_VERSION } from "../core/review.ts";
 import { assertLocalExecAllowed } from "../core/tools.ts";
 import type { TurnEvent } from "../core/turn-log.ts";
 import { gitRaw } from "../source/git.ts";
 import {
+	addPullRequestLabels,
 	buildReviewPayload,
 	type PostedPullRequestReview,
 	PostReviewError,
 	postPullRequestReview,
+	writePostedReceipt,
 } from "../source/github-post.ts";
 import { detectRepoFromGit } from "../source/repo-context.ts";
 import { parsePrArg, parseRange, resolveTarget, type TargetSpec } from "../source/target.ts";
@@ -49,6 +52,8 @@ Options:
   --service-tier <t>   service tier for google/* models: standard, priority (default: standard)
   --allow-exec         local-only: enable shell & file edit tools in isolated checkout (blocked in CI)
   --trust-head-docs    load in-repo docs/skills from head instead of base (local dev only)
+  --labels <list>      optional allowlist of PR labels the reviewer may assign (comma- or newline-separated;
+                       use one "name: description" per line for hints); applied to GitHub only with --post
   --post               post findings as a GitHub PR COMMENT review with inline comments (PR targets only)
   --soft-deadline <t>  epoch seconds when the reviewer must stop and submit its verified findings;
                        the review then says that it stopped early (needs --deadline)
@@ -160,6 +165,7 @@ async function main(argv: string[]): Promise<number> {
 			resume: { type: "string" },
 			"allow-exec": { type: "boolean" },
 			"trust-head-docs": { type: "boolean" },
+			labels: { type: "string" },
 			post: { type: "boolean" },
 			json: { type: "boolean" },
 			trace: { type: "boolean" },
@@ -206,6 +212,7 @@ async function main(argv: string[]): Promise<number> {
 	const hasDeadlineFlags = values["soft-deadline"] !== undefined || values.deadline !== undefined;
 	if (hasDeadlineFlags && command === "bench") die("--deadline applies to one review, not to bench.");
 	if (hasDeadlineFlags && cfg.engine !== "pi") die("--deadline is only supported with --engine pi.");
+	if (values.labels !== undefined && command === "bench") die("--labels applies to one review, not to bench.");
 
 	const loadRepoContext = async () => {
 		const repoPath = await resolveRepoPath(cfg.repoPath);
@@ -260,6 +267,7 @@ async function main(argv: string[]): Promise<number> {
 	}
 
 	const deadline = parseDeadline(values["soft-deadline"], values.deadline);
+	const labelSpecs = parseLabelSpecs(values.labels);
 	const { repoPath, profile } = await loadRepoContext();
 
 	log(`Resolving ${spec.kind}…`);
@@ -295,6 +303,7 @@ async function main(argv: string[]): Promise<number> {
 		expectHead,
 		allowExec,
 		trustHeadDocs: Boolean(values["trust-head-docs"]),
+		labels: labelSpecs.length > 0 ? labelSpecs : undefined,
 		deadline,
 		onEvent: (e) => {
 			if (values.trace) for (const line of traceLines(e)) log(`    ${line}`);
@@ -341,20 +350,35 @@ async function main(argv: string[]): Promise<number> {
 				}
 			}
 		}
-		writeFileSync(
-			join(dir, "posted.json"),
-			`${JSON.stringify(
-				{
-					review_id: posted.id,
-					node_id: posted.nodeId,
-					url: posted.url,
-					inline_count: posted.inlineCount,
-				},
-				null,
-				2,
-			)}\n`,
-		);
+		const postedPath = join(dir, "posted.json");
+		// Persist the review receipt immediately so a timeout or kill during
+		// optional labeling cannot make finalize report that nothing was posted.
+		writePostedReceipt(postedPath, posted);
 		log(`Posted PR review (${posted.inlineCount} inline comment(s))${posted.url ? `: ${posted.url}` : ""}`);
+
+		if (output.result.labels && output.result.labels.length > 0) {
+			const remainingMs = deadline ? deadline.hard - Date.now() - 2_000 : 30_000;
+			if (remainingMs <= 1_000) {
+				log("warning: skipping PR labels because the deadline is imminent.");
+				writePostedReceipt(postedPath, posted, []);
+			} else {
+				try {
+					const res = await addPullRequestLabels(repo, pr, output.result.labels, {
+						timeoutMs: Math.min(30_000, remainingMs),
+					});
+					writePostedReceipt(postedPath, posted, res.applied);
+					if (res.missing.length > 0) {
+						log(`warning: skipped label(s) not found in ${repo}: ${res.missing.join(", ")}`);
+					}
+					if (res.applied.length > 0) {
+						log(`Added PR label(s): ${res.applied.join(", ")}`);
+					}
+				} catch (err) {
+					writePostedReceipt(postedPath, posted, []);
+					log(`warning: failed to add PR label(s) (${err instanceof Error ? err.message : String(err)})`);
+				}
+			}
+		}
 	}
 
 	if (values.json) console.log(JSON.stringify(output.result, null, 2));

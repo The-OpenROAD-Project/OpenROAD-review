@@ -12,12 +12,14 @@ import { defineTool, ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { renderMarkdown } from "../src/cli/render.ts";
 import { emptyUsage, modelRuntime, runPiStage, setModelRuntime, trackServiceTier } from "../src/core/agent.ts";
+import { parseLabelSpecs } from "../src/core/labels.ts";
 import { loadProfile } from "../src/core/profile.ts";
 import { assessmentProblem, review } from "../src/core/review.ts";
 import { resolveTarget } from "../src/source/target.ts";
 import { FIXTURE_PROFILE, makeRepo } from "./helpers.ts";
 
 const seenContexts: string[] = [];
+let waitForSoftStop: Promise<void> | undefined;
 
 const loc = {
 	file: "openroad/rsz/src/Resizer.cc",
@@ -38,10 +40,15 @@ beforeAll(async () => {
 	rt.registerNativeProvider(faux.provider);
 	await rt.setRuntimeApiKey("faux", "test");
 	faux.setResponses(
-		Array.from({ length: 50 }, () => (context: unknown) => {
+		Array.from({ length: 50 }, () => async (context: unknown) => {
 			const text = JSON.stringify(context);
 			seenContexts.push(text);
+			if (waitForSoftStop && !text.includes("Your time is up.")) {
+				await waitForSoftStop;
+				return fauxAssistantMessage(fauxToolCall("list_dir", { path: "." }), { stopReason: "toolUse" });
+			}
 			const needsHygiene = text.includes("## Hygiene checks");
+			const needsLabels = text.includes("## Labels");
 			// Exercise rejection retry once when hygiene checks are required.
 			if (needsHygiene && !text.includes("Rejected, fix")) {
 				return fauxAssistantMessage(
@@ -58,8 +65,24 @@ beforeAll(async () => {
 					{ stopReason: "toolUse" },
 				);
 			}
+			// Exercise unknown-label rejection retry once when candidate labels are configured.
+			if (needsLabels && !text.includes("Rejected, fix")) {
+				return fauxAssistantMessage(
+					fauxToolCall("submit", {
+						merge_assessment: {
+							verdict: "human-review",
+							risk: "high",
+							rationale: "Changes area().",
+							focus: [{ file: "openroad/rsz/src/Resizer.cc", line: 5, why: "Check overflow." }],
+						},
+						findings: [],
+						labels: ["bug", "size/XS"],
+					}),
+					{ stopReason: "toolUse" },
+				);
+			}
 			// Claim auto-merge alongside a bug once; the submit check must reject it.
-			const verdict = needsHygiene || text.includes("Rejected, fix") ? "human-review" : "auto-merge";
+			const verdict = needsHygiene || needsLabels || text.includes("Rejected, fix") ? "human-review" : "auto-merge";
 			return fauxAssistantMessage(
 				fauxToolCall("submit", {
 					merge_assessment: {
@@ -92,6 +115,7 @@ beforeAll(async () => {
 								],
 							}
 						: {}),
+					...(needsLabels ? { labels: ["bug", "memory"] } : {}),
 				}),
 				{ stopReason: "toolUse" },
 			);
@@ -131,6 +155,10 @@ test("zero-config solo review discovers base docs/skills and ignores poisoned he
 	const firstCtx = seenContexts[0]!;
 	expect(firstCtx).toContain("Trusted base repo instructions: check integer overflow carefully.");
 	expect(firstCtx).toContain("review-pr");
+	expect(firstCtx).not.toContain("## Labels");
+	expect(firstCtx).toContain("Submit your merge assessment and verified findings.");
+	expect(firstCtx).not.toContain("Optional extra PR labels");
+	expect(result.labels).toBeUndefined();
 	expect(firstCtx).toContain("Always verify arithmetic bounds.");
 	expect(firstCtx).not.toContain('"name":"read_skill"');
 	const sysPromptEnd = firstCtx.indexOf("## The author's description");
@@ -168,6 +196,60 @@ test("optional profile overlay adds profile briefs, hygiene validation retry, an
 	expect(firstCtx).toContain("Hunt unordered iteration.");
 	expect(firstCtx).toContain("Hunt integer overflow");
 	expect(firstCtx).toContain("sizing.ok (not inlined");
+}, 60_000);
+
+test("opt-in candidate labels enforce allowlist on submit, canonicalize casing, and change fingerprint only when enabled", async () => {
+	seenContexts.length = 0;
+	const baseline = await review({
+		target,
+		repoPath: repoDir,
+		models: { default: { model: "faux/scripted", thinking: "off" } },
+	});
+	seenContexts.length = 0;
+	const { result } = await review({
+		target,
+		repoPath: repoDir,
+		labels: parseLabelSpecs("bug: Fixes wrong behavior\nMemory: Reduces memory usage\nRuntime"),
+		models: { default: { model: "faux/scripted", thinking: "off" } },
+	});
+
+	expect(result.usage[0]!.error).toBeUndefined();
+	expect(result.usage[0]!.tools.submit).toBe(2); // rejected once for size/XS, then accepted
+	expect(result.labels).toEqual(["bug", "Memory"]);
+	expect(result.profile_fingerprint).not.toBe(baseline.result.profile_fingerprint);
+
+	const firstCtx = seenContexts[0]!;
+	expect(firstCtx).toContain("## Labels");
+	expect(firstCtx).toContain("- `bug`: Fixes wrong behavior");
+	expect(firstCtx).toContain("- `Memory`: Reduces memory usage");
+	expect(renderMarkdown(result)).toContain("- **Suggested labels:** bug, Memory");
+}, 60_000);
+
+test("stopped-early review accepts submit with unknown label and strips it post-run", async () => {
+	seenContexts.length = 0;
+	const softStop = Promise.withResolvers<void>();
+	waitForSoftStop = softStop.promise;
+	const now = Date.now();
+	try {
+		const { result } = await review({
+			target,
+			repoPath: repoDir,
+			labels: parseLabelSpecs("bug, Memory"),
+			deadline: { soft: now + 50, hard: now + 60_000 },
+			models: { default: { model: "faux/scripted", thinking: "off" } },
+			onEvent: (e) => {
+				if (e.type === "deadline") softStop.resolve();
+			},
+		});
+
+		expect(result.usage[0]!.error).toBeUndefined();
+		expect(result.stopped_early).toBe(true);
+		// First submit sent ["bug", "size/XS"]; stoppedEarly skipped rejection and defense-in-depth filtered size/XS out.
+		expect(result.usage[0]!.tools.submit).toBe(1);
+		expect(result.labels).toEqual(["bug"]);
+	} finally {
+		waitForSoftStop = undefined;
+	}
 }, 60_000);
 
 test("only calls that Google served as priority cost the premium, also when they fail after using tokens", async () => {

@@ -28,6 +28,7 @@ export interface PostedReviewInfo {
 	node_id?: string;
 	url?: string;
 	inline_count?: number;
+	labels?: string[];
 }
 
 export interface RunFinalizeOptions {
@@ -188,6 +189,11 @@ export function formatCheckRunSummary(
 	];
 	const a = result.merge_assessment;
 	if (a) lines.push(`- **Merge assessment:** ${a.verdict} (risk: ${a.risk})`);
+	const labels = posted ? posted.labels : result.labels;
+	if (labels && labels.length > 0) {
+		const heading = posted ? "Labels" : "Suggested labels";
+		lines.push(`- **${heading}:** ${labels.map((l) => `\`${l.replace(/`/g, "")}\``).join(", ")}`);
+	}
 	if (model) lines.push(`- **Model:** \`${model}\``);
 	lines.push(`- **Cost:** $${result.totals.cost_usd.toFixed(2)} (${Math.round(result.totals.seconds)}s)`);
 	if (posted?.url) {
