@@ -168,13 +168,18 @@ export async function deepenShallowHistory(
 	cwd: string,
 	target: ShallowDeepenTarget,
 	depth: number | "unshallow",
+	opts: { timeoutMs?: number } = {},
 ): Promise<GitResult> {
 	const depthArg = depth === "unshallow" ? "--unshallow" : `--deepen=${depth}`;
 	const extraEnv = gitFetchAuthEnv(target.remoteUrl);
+	const rawOpts: GitRawOptions = {
+		...(extraEnv ? { extraEnv } : {}),
+		...(opts.timeoutMs !== undefined ? { timeoutMs: opts.timeoutMs } : {}),
+	};
 	return gitRaw(
 		cwd,
 		["fetch", "--no-tags", "--quiet", depthArg, target.remoteUrl, ...target.refspecs],
-		extraEnv ? { extraEnv } : undefined,
+		Object.keys(rawOpts).length > 0 ? rawOpts : undefined,
 	);
 }
 

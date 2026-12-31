@@ -8,16 +8,24 @@
 import { renameSync, writeFileSync } from "node:fs";
 import { matchLabelAllowlist } from "../core/labels.ts";
 import {
+	effectivePrimaryAssessment,
 	type Finding,
 	formatMergeAssessment,
 	type HygieneItem,
 	type Location,
 	type MergeAssessment,
+	modelDisplayName,
+	type ModelReview,
+	primaryModelReview,
 	type RunResult,
 	type Severity,
+	shortModelId,
 	STOPPED_EARLY_NO_FINDINGS,
 	STOPPED_EARLY_NOTICE,
 } from "../core/schema.ts";
+
+/** Safe ceiling below GitHub's 65,536-character PR review body limit. */
+export const MAX_REVIEW_BODY_CHARS = 60_000;
 
 /** Hidden HTML marker embedded in review and inline comment bodies so CI can identify prior bot reviews. */
 export const REVIEW_MARKER = "<!-- openroad-review -->";
@@ -264,23 +272,35 @@ function formatHygiene(items: HygieneItem[]): string {
 		.join("\n");
 }
 
-function modelName(result: RunResult): string | undefined {
-	const m = result.usage.find((u) => u.model)?.model;
-	return m ? (m.split("/").pop() ?? m) : undefined;
+function sanitizeOneLine(s: string): string {
+	return neutralizeProse(s.replace(/\s+/g, " ").trim());
 }
 
-export function buildReviewPayload(
-	result: RunResult,
-	diff: string,
-	opts: { inline?: boolean } = {},
-): PullRequestReviewPayload {
-	const diffLines = opts.inline === false ? new Map<string, Set<number>>() : parseDiffHeadLines(diff);
+function modelName(result: RunResult): string | undefined {
+	const m = result.usage.find((u) => u.model)?.model;
+	return m ? shortModelId(m) : undefined;
+}
+
+function escapeHtml(s: string): string {
+	return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+
+function sortFindings(findings: readonly Finding[]): Finding[] {
+	return [...findings].sort(
+		(a, b) =>
+			SEVERITY_ORDER.indexOf(a.severity) - SEVERITY_ORDER.indexOf(b.severity) ||
+			(a.kind === b.kind ? 0 : a.kind === "bug" ? -1 : 1),
+	);
+}
+
+function placeInlineComments(
+	findings: readonly Finding[],
+	diffLines: Map<string, Set<number>>,
+	modelTag?: string,
+): { comments: InlineReviewComment[]; offDiff: Finding[]; inlineIds: Set<string> } {
 	const comments: InlineReviewComment[] = [];
 	const offDiff: Finding[] = [];
 	const inlineIds = new Set<string>();
-	const findings = result.findings.map(neutralizeFinding);
-	const model = modelName(result);
-
 	for (const f of findings) {
 		const loc = f.locations[0];
 		const lines = loc && loc.side !== "base" ? diffLines.get(loc.file) : undefined;
@@ -290,7 +310,7 @@ export function buildReviewPayload(
 			// A suggestion replaces exactly the commented lines, so only attach it when
 			// the comment covers the finding's whole range.
 			const suggestion = !multi || rangeOnDiff;
-			const footer = `<sub>${f.id} · OpenROAD Review${model ? ` · ${model}` : ""}</sub>`;
+			const footer = `<sub>${f.id} · OpenROAD Review${modelTag ? ` · ${modelTag}` : ""}</sub>`;
 			const comment: InlineReviewComment = {
 				path: loc.file,
 				line: rangeOnDiff ? loc.end_line! : loc.line,
@@ -307,9 +327,325 @@ export function buildReviewPayload(
 			offDiff.push(f);
 		}
 	}
+	return { comments, offDiff, inlineIds };
+}
 
+function renderFindingsSection(
+	findings: readonly Finding[],
+	opts: { stoppedEarly?: boolean; inlineIds?: ReadonlySet<string>; secondaryNote?: string } = {},
+): string[] {
+	const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 	const bugs = findings.filter((f) => f.kind === "bug").length;
 	const questions = findings.filter((f) => f.kind === "question").length;
+	if (findings.length === 0 && opts.stoppedEarly) {
+		return opts.secondaryNote ? [STOPPED_EARLY_NO_FINDINGS, "", `> [!NOTE]`, `> ${opts.secondaryNote}`] : [STOPPED_EARLY_NO_FINDINGS];
+	}
+	if (findings.length === 0) {
+		return opts.secondaryNote
+			? ["> [!NOTE]", `> ${opts.secondaryNote}`]
+			: ["> [!TIP]", "> **✅ No correctness findings.**"];
+	}
+	const inlineCount = opts.inlineIds?.size ?? 0;
+	const counts = [bugs ? `**${plural(bugs, "bug")}**` : "", questions ? `**${plural(questions, "question")}**` : ""]
+		.filter(Boolean)
+		.join(" and ");
+	const out = [
+		`Found ${counts}${inlineCount ? ` · ${inlineCount} posted inline` : ""}.`,
+		"",
+		"| | Finding | Location |",
+		"|---|---|---|",
+	];
+	for (const f of sortFindings(findings)) {
+		const where = !opts.inlineIds || opts.inlineIds.has(f.id) ? "" : " _(below)_";
+		out.push(
+			`| ${SEVERITY_EMOJI[f.severity]} | **${f.id}** ${escapeTableCell(f.title)}${f.kind === "question" ? " ❓" : ""} | ${escapeTableCell(code(formatLocation(f.locations[0]!)))}${where} |`,
+		);
+	}
+	return out;
+}
+
+function renderCollapsibleModelReview(
+	mr: ModelReview,
+	blobUrl: string,
+	opts: { compact?: boolean; omitted?: boolean } = {},
+): string {
+	const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
+	const shortId = shortModelId(mr.model);
+	const displayName = modelDisplayName(mr.model);
+	const findings = sortFindings(mr.findings.map(neutralizeFinding));
+	const bugs = findings.filter((f) => f.kind === "bug").length;
+	const questions = findings.filter((f) => f.kind === "question").length;
+	const flagged = mr.hygiene.filter((h) => h.status === "flag");
+
+	let summaryStatus: string;
+	if (mr.error && !mr.merge_assessment) {
+		summaryStatus = "Review did not complete";
+	} else {
+		const assessLabel = mr.merge_assessment
+			? `${mr.merge_assessment.verdict} (risk: ${mr.merge_assessment.risk})`
+			: "no assessment";
+		const countLabel =
+			findings.length === 0
+				? mr.stopped_early
+					? "no findings so far"
+					: "no findings"
+				: [bugs ? plural(bugs, "bug") : "", questions ? plural(questions, "question") : ""]
+						.filter(Boolean)
+						.join(", ");
+		summaryStatus = `${assessLabel} · ${countLabel}${mr.stopped_early ? " · stopped early" : ""}`;
+	}
+
+	const inner: string[] = [];
+	if (opts.omitted) {
+		inner.push("_(Report omitted to stay within GitHub's PR comment size limit; see the run artifact for the full report.)_");
+	} else if (mr.error && !mr.merge_assessment) {
+		inner.push("> [!WARNING]", `> **Review did not complete.** ${sanitizeOneLine(mr.error)}`);
+	} else {
+		if (mr.error) {
+			inner.push("> [!WARNING]", `> **Stage error.** ${sanitizeOneLine(mr.error)}`, "");
+		}
+		if (mr.stopped_early) {
+			inner.push("> [!WARNING]", `> **Review stopped early.** ${STOPPED_EARLY_NOTICE}`, "");
+		}
+		inner.push(
+			formatMergeAssessment(neutralizeAssessment(mr.merge_assessment), {
+				blobUrl,
+				code,
+				model: shortId,
+			}),
+			"",
+			...renderFindingsSection(findings, { stoppedEarly: mr.stopped_early }),
+		);
+		for (const f of findings) {
+			if (opts.compact) {
+				const title = f.title.replace(/\r?\n+/g, " ");
+				inner.push(
+					"",
+					`#### ${f.id} · ${code(formatLocation(f.locations[0]!))}`,
+					"",
+					`> [!${alertType(f)}]`,
+					`> **${severityLabel(f)}** — ${title}`,
+					"",
+					`- **Trigger:** ${f.trigger}`,
+					`- **Impact:** ${f.consequence}`,
+				);
+			} else {
+				inner.push("", `#### ${f.id} · ${code(formatLocation(f.locations[0]!))}`, "", formatFindingBody(f, { suggestion: f.suggestion !== undefined }));
+			}
+		}
+		if (flagged.length > 0) {
+			inner.push(
+				"",
+				`<details><summary>🧹 ${plural(flagged.length, "hygiene flag")}</summary>`,
+				"",
+				formatHygiene(flagged),
+				"",
+				"</details>",
+			);
+		}
+		if (mr.labels?.length) {
+			inner.push("", `**Suggested labels:** ${mr.labels.map((l) => code(l)).join(", ")}`);
+		}
+	}
+
+	return [
+		"<details>",
+		`<summary>${escapeHtml(displayName)} — ${escapeHtml(summaryStatus)}</summary>`,
+		"",
+		inner.join("\n").trim(),
+		"",
+		"</details>",
+	].join("\n");
+}
+
+function closeOpenDetails(slice: string): string {
+	// Generated details tags always start a line; model prose is neutralized or inline.
+	const opens = (slice.match(/^<details(?:\b[^>]*)?>/gm) ?? []).length;
+	const closes = (slice.match(/^<\/details>$/gm) ?? []).length;
+	const unclosed = Math.max(0, opens - closes);
+	return unclosed > 0 ? `${slice}${"\n</details>".repeat(unclosed)}` : slice;
+}
+
+function capBodyPreservingFooter(content: string, footer: string): string {
+	const combine = (body: string) => (body ? `${body}\n\n${footer}` : footer);
+	const full = combine(content);
+	if (full.length <= MAX_REVIEW_BODY_CHARS) return full;
+	const notice = "\n\n_(Truncated to stay within GitHub's PR comment size limit; see the run artifact for full details.)_";
+	const openCount = (content.match(/<details\b[^>]*>/gi) ?? []).length;
+	const closeReserve = openCount * "\n</details>".length;
+	const maxContent = Math.max(0, MAX_REVIEW_BODY_CHARS - footer.length - notice.length - closeReserve - 2);
+	const clipped = closeOpenDetails(content.slice(0, maxContent).trimEnd());
+	return combine(`${clipped}${notice}`.trim());
+}
+
+function fitMultiModelBody(prefix: string, others: readonly ModelReview[], blobUrl: string, footer: string): string {
+	const joinAll = (blocks: readonly string[]) => [prefix, ...blocks, footer].filter(Boolean).join("\n\n").trim();
+	const full = joinAll(others.map((mr) => renderCollapsibleModelReview(mr, blobUrl)));
+	if (full.length <= MAX_REVIEW_BODY_CHARS) return full;
+
+	const compacted = joinAll(others.map((mr) => renderCollapsibleModelReview(mr, blobUrl, { compact: true })));
+	if (compacted.length <= MAX_REVIEW_BODY_CHARS) return compacted;
+
+	const blocks = others.map((mr) => renderCollapsibleModelReview(mr, blobUrl, { compact: true }));
+	for (let i = blocks.length - 1; i >= 0; i--) {
+		blocks[i] = renderCollapsibleModelReview(others[i]!, blobUrl, { omitted: true });
+		const candidate = joinAll(blocks);
+		if (candidate.length <= MAX_REVIEW_BODY_CHARS) return candidate;
+	}
+	const omittedSuffix = others.map((mr) => renderCollapsibleModelReview(mr, blobUrl, { omitted: true })).join("\n\n");
+	const withSuffixFooter = omittedSuffix ? `${omittedSuffix}\n\n${footer}` : footer;
+	if (withSuffixFooter.length < MAX_REVIEW_BODY_CHARS - 200) {
+		return capBodyPreservingFooter(prefix, withSuffixFooter);
+	}
+	return capBodyPreservingFooter(prefix, footer);
+}
+
+function buildMultiModelReviewPayload(
+	result: RunResult,
+	diff: string,
+	opts: { inline?: boolean } = {},
+): PullRequestReviewPayload {
+	const reviews = result.reviews!;
+	const primary = primaryModelReview(reviews);
+	const primaryCompleted = !primary.error || Boolean(primary.merge_assessment);
+	const others = reviews.slice(1);
+	const primaryShort = shortModelId(primary.model);
+	const blobUrl = `https://github.com/${result.target.repo}/blob/${result.target.head}`;
+	const diffLines = opts.inline === false ? new Map<string, Set<number>>() : parseDiffHeadLines(diff);
+	const primaryFindings = primaryCompleted ? primary.findings.map(neutralizeFinding) : [];
+	const { comments, offDiff, inlineIds } = primaryCompleted
+		? placeInlineComments(primaryFindings, diffLines, primaryShort)
+		: { comments: [], offDiff: [], inlineIds: new Set<string>() };
+
+	const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
+	const failed = reviews.filter((r) => r.error);
+	const primaryFlagged = primary.hygiene.filter((h) => h.status === "flag");
+	const primaryLabels = primaryCompleted ? (primary.labels ?? result.labels) : undefined;
+	const hasAnyLabels = reviews.some((r) => r.labels !== undefined) || Boolean(result.labels);
+	const secondaryFindingCount = others.reduce((n, mr) => n + mr.findings.length, 0);
+
+	const parts: string[] = ["## OpenROAD Review", ""];
+	if (primary.stopped_early) {
+		parts.push("> [!WARNING]", `> **Review stopped early.** ${STOPPED_EARLY_NOTICE}`, "");
+	}
+	if (!primaryCompleted) {
+		const detail = primary.error ? ` ${sanitizeOneLine(primary.error)}` : "";
+		parts.push(
+			"> [!WARNING]",
+			`> **Primary model (${neutralizeProse(modelDisplayName(primary.model))}) did not complete.**${detail} Inline comments and label suggestions were withheld; see collapsed secondary reports below.`,
+			"",
+		);
+	}
+	const secondaryFailed = failed.filter((r) => r !== primary);
+	if (secondaryFailed.length > 0) {
+		const notes = secondaryFailed.map((r) => `${neutralizeProse(modelDisplayName(r.model))}: ${sanitizeOneLine(r.error!)}`).join("; ");
+		parts.push("> [!WARNING]", `> **Incomplete secondary model run(s).** ${notes}`, "");
+	}
+
+	const topAssessment = effectivePrimaryAssessment(primary, result.merge_assessment);
+	parts.push(formatMergeAssessment(neutralizeAssessment(topAssessment), { blobUrl, code }), "");
+	if (primaryCompleted) {
+		const secondaryNote =
+			primaryFindings.length === 0 && secondaryFindingCount > 0
+				? `**No correctness findings from ${neutralizeProse(modelDisplayName(primary.model))};** secondary model(s) reported ${plural(secondaryFindingCount, "finding")} in the collapsed reports below.`
+				: undefined;
+		parts.push(...renderFindingsSection(primaryFindings, { stoppedEarly: primary.stopped_early, inlineIds, secondaryNote }));
+		if (offDiff.length > 0) {
+			parts.push("", "### Outside the diff", "");
+			for (const f of offDiff) {
+				parts.push(`#### ${f.id} · ${code(formatLocation(f.locations[0]!))}`, "", formatFindingBody(f, { suggestion: false }), "");
+			}
+		}
+		if (primaryFlagged.length > 0) {
+			parts.push(
+				"",
+				`<details><summary>🧹 ${plural(primaryFlagged.length, "hygiene flag")}</summary>`,
+				"",
+				formatHygiene(primaryFlagged),
+				"",
+				"</details>",
+			);
+		}
+		if (primaryLabels?.length) {
+			parts.push("", `**Suggested labels:** ${primaryLabels.map((l) => code(l)).join(", ")}`);
+		}
+	}
+
+	const tableHeader = hasAnyLabels
+		? "| Model | Merge assessment | Findings | Labels | Time |"
+		: "| Model | Merge assessment | Findings | Time |";
+	const tableSep = hasAnyLabels ? "|---|---|---|---|---|" : "|---|---|---|---|";
+	const tableLines: string[] = [tableHeader, tableSep];
+	for (const mr of reviews) {
+		const u = result.usage.find((x) => x.stage === mr.stage);
+		const label = escapeTableCell(neutralizeProse(modelDisplayName(mr.model)));
+		const assess =
+			mr.error && !mr.merge_assessment
+				? "✗ failed"
+				: mr.merge_assessment
+					? `${mr.merge_assessment.verdict} (${mr.merge_assessment.risk})${mr.stopped_early ? " · stopped early" : ""}`
+					: "none";
+		const bugs = mr.findings.filter((f) => f.kind === "bug").length;
+		const questions = mr.findings.filter((f) => f.kind === "question").length;
+		const findingsCell =
+			mr.error && !mr.merge_assessment
+				? "—"
+				: mr.findings.length === 0
+					? mr.stopped_early
+						? "0 (incomplete)"
+						: "✅ 0"
+					: [bugs ? plural(bugs, "bug") : "", questions ? plural(questions, "question") : ""]
+							.filter(Boolean)
+							.join(", ");
+		const labelsCell = mr.labels?.length ? mr.labels.map((l) => escapeTableCell(code(l))).join(", ") : "—";
+		const timeCell = u ? `${u.seconds}s` : "—";
+		tableLines.push(
+			hasAnyLabels
+				? `| ${label} | ${escapeTableCell(assess)} | ${escapeTableCell(findingsCell)} | ${labelsCell} | ${timeCell} |`
+				: `| ${label} | ${escapeTableCell(assess)} | ${escapeTableCell(findingsCell)} | ${timeCell} |`,
+		);
+	}
+
+	parts.push(
+		"",
+		"<details>",
+		"<summary>Model comparison</summary>",
+		"",
+		...tableLines,
+		"",
+		"</details>",
+	);
+
+	const meta = [
+		`openroad-review ${result.tool_version}`,
+		primaryShort,
+		result.engine,
+		result.tools_mode,
+		result.profile ? `profile ${result.profile}` : undefined,
+	].filter(Boolean);
+	const footer = [`<sub>${meta.join(" · ")}</sub>`, REVIEW_MARKER].join("\n");
+
+	return {
+		commit_id: result.target.head,
+		event: "COMMENT",
+		body: fitMultiModelBody(parts.join("\n").trim(), others, blobUrl, footer),
+		comments,
+	};
+}
+
+export function buildReviewPayload(
+	result: RunResult,
+	diff: string,
+	opts: { inline?: boolean } = {},
+): PullRequestReviewPayload {
+	if (result.reviews && result.reviews.length > 1) {
+		return buildMultiModelReviewPayload(result, diff, opts);
+	}
+	const diffLines = opts.inline === false ? new Map<string, Set<number>>() : parseDiffHeadLines(diff);
+	const findings = result.findings.map(neutralizeFinding);
+	const model = modelName(result);
+	const { comments, offDiff, inlineIds } = placeInlineComments(findings, diffLines, model);
+
 	const flagged = result.hygiene.filter((h) => h.status === "flag");
 	const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
@@ -322,33 +658,8 @@ export function buildReviewPayload(
 			code,
 		}),
 		"",
+		...renderFindingsSection(findings, { stoppedEarly: result.stopped_early, inlineIds }),
 	];
-	if (findings.length === 0 && result.stopped_early) {
-		summaryParts.push(STOPPED_EARLY_NO_FINDINGS);
-	} else if (findings.length === 0) {
-		summaryParts.push("> [!TIP]", "> **✅ No correctness findings.**");
-	} else {
-		const counts = [bugs ? `**${plural(bugs, "bug")}**` : "", questions ? `**${plural(questions, "question")}**` : ""]
-			.filter(Boolean)
-			.join(" and ");
-		summaryParts.push(
-			`Found ${counts}${comments.length ? ` · ${comments.length} posted inline` : ""}.`,
-			"",
-			"| | Finding | Location |",
-			"|---|---|---|",
-		);
-		const sorted = [...findings].sort(
-			(a, b) =>
-				SEVERITY_ORDER.indexOf(a.severity) - SEVERITY_ORDER.indexOf(b.severity) ||
-				(a.kind === b.kind ? 0 : a.kind === "bug" ? -1 : 1),
-		);
-		for (const f of sorted) {
-			const where = inlineIds.has(f.id) ? "" : " _(below)_";
-			summaryParts.push(
-				`| ${SEVERITY_EMOJI[f.severity]} | **${f.id}** ${escapeTableCell(f.title)}${f.kind === "question" ? " ❓" : ""} | ${escapeTableCell(code(formatLocation(f.locations[0]!)))}${where} |`,
-			);
-		}
-	}
 
 	if (offDiff.length > 0) {
 		summaryParts.push("", "### Outside the diff", "");
@@ -368,6 +679,10 @@ export function buildReviewPayload(
 		);
 	}
 
+	if (result.labels?.length) {
+		summaryParts.push("", `**Suggested labels:** ${result.labels.map((l) => code(l)).join(", ")}`);
+	}
+
 	const meta = [
 		`openroad-review ${result.tool_version}`,
 		model,
@@ -375,12 +690,12 @@ export function buildReviewPayload(
 		result.tools_mode,
 		result.profile ? `profile ${result.profile}` : undefined,
 	].filter(Boolean);
-	summaryParts.push("", `<sub>${meta.join(" · ")}</sub>`, REVIEW_MARKER);
+	const footer = [`<sub>${meta.join(" · ")}</sub>`, REVIEW_MARKER].join("\n");
 
 	return {
 		commit_id: result.target.head,
 		event: "COMMENT",
-		body: summaryParts.join("\n").trim(),
+		body: capBodyPreservingFooter(summaryParts.join("\n").trim(), footer),
 		comments,
 	};
 }
@@ -400,7 +715,7 @@ export class PostReviewError extends Error {
 		super(message);
 	}
 
-	/** GitHub rejected the payload (HTTP 422), e.g. an inline comment it cannot place. */
+	/** GitHub rejected the payload (HTTP 422), e.g. an unplaceable or oversized inline comment. */
 	get unprocessable(): boolean {
 		return /HTTP 422|Unprocessable Entity/.test(this.detail);
 	}

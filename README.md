@@ -4,10 +4,10 @@
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 ![Bun](https://img.shields.io/badge/runtime-Bun%201.4-black)
 
-An AI code reviewer that reads the whole branch, not just the diff. One focused
-agent checks out the change, follows callers and invariants through the full
-codebase, applies your repository's own review guidance, and reports only
-findings it can back with a concrete trigger and quoted code.
+An AI code reviewer that reads the whole branch, not just the diff. By default,
+three parallel `pi` agents check out the change, follow callers and invariants
+through the full codebase, apply your repository's own review guidance, and
+report only findings backed by a concrete trigger and quoted code.
 
 Built by the OpenROAD Project for its own repositories; nothing in the engine is
 OpenROAD-specific. It works on any git repository, with any model you have an
@@ -46,12 +46,14 @@ bundled benchmark (`bench/openroad/`) measures recall on a larger set.
    `.claude/skills/` and `skills/` are available through `read_skill`. They are
    read from `base`, so a pull request cannot rewrite its own review
    instructions.
-3. **One reviewer with Turn-0 context.** Before the first turn, a local
+3. **Parallel reviewers with Turn-0 context.** Before the first turn, a local
    sub-second pass expands bounded function context around changed hunks and
-   pre-computes caller locations for modified symbols. A single agent session
-   then reads the diff and the codebase, checks the goal, the implementation and
-   the execution flow, and submits only findings it has verified against the
-   code.
+   pre-computes caller locations for modified symbols. By default on `pi`,
+   three parallel reviewer sessions (`google/gemini-4-neon`,
+   `google/gemini-helium`, and `google/gemini-4-hydrogen`) then read the diff
+   and the codebase independently, check the goal, the implementation and the
+   execution flow, and submit only findings verified against the code. Passing a
+   single `--model` runs one solo reviewer session.
 4. **A merge assessment.** Each review opens with an advisory call:
    `auto-merge` (safe to merge once CI passes, e.g. a tests-only change) or
    `human-review`, with a risk level and a short rationale. A `human-review`
@@ -64,9 +66,12 @@ bundled benchmark (`bench/openroad/`) measures recall on a larger set.
    It is never submitted as an approval.
 5. **A draft by default.** It writes `review.md` and `findings.json`. With
    `--post` it submits a GitHub `COMMENT` review: severity-coloured inline
-   comments, proposed fixes in plain fenced code blocks for maintainers to
-   review and apply themselves (never one-click suggestion blocks), and a
-   summary table. It never approves or requests changes.
+   comments for the default model (`google/gemini-4-neon`), proposed fixes in
+   plain fenced code blocks for maintainers to review and apply themselves
+   (never one-click suggestion blocks), a summary table, and in multi-model
+   runs collapsed-by-default `<details>` blocks for the model comparison table
+   and the other models (`google/gemini-helium`, `google/gemini-4-hydrogen`). It
+   never approves or requests changes.
 
 ## Quick start
 
@@ -84,7 +89,9 @@ cd /path/to/your/repo && openroad-review 12345
 
 ### Models
 
-The default is `google/gemini-4-neon`. Any provider supported by
+The default runs three parallel `pi` sessions: `google/gemini-4-neon` (primary),
+`google/gemini-helium`, and `google/gemini-4-hydrogen`. Pass `--model` with one
+model ID or a comma-separated list to override. Any provider supported by
 [pi](https://github.com/earendil-works/pi) works with its API key or Google Cloud credentials:
 
 | Provider | Credentials | Example |
@@ -111,7 +118,7 @@ permissions:
 
 jobs:
   review:
-    uses: The-OpenROAD-Project/OpenROAD-review/.github/workflows/pr-review.yml@v1
+    uses: The-OpenROAD-Project/OpenROAD-review/.github/workflows/pr-review.yml@v2
     with:
       auto_review: true
       app_id: ${{ vars.OPENROAD_REVIEW_APP_ID }}
@@ -192,14 +199,20 @@ Optional `~/.openroad-review/config.json`:
   "repo_path": "/path/to/repo",
   "models": {
     "default": { "model": "google/gemini-4-neon", "thinking": "high" },
+    "reviews": [
+      { "model": "google/gemini-4-neon", "thinking": "high" },
+      { "model": "google/gemini-helium", "thinking": "high" },
+      { "model": "google/gemini-4-hydrogen", "thinking": "high" }
+    ],
     "stages": { "judge": { "model": "google/gemini-3.8-flash", "thinking": "low" } }
   }
 }
 ```
 
-`stages.judge` sets the model `bench` uses to grade findings.
-Environment overrides: `OPENROAD_REVIEW_HOME`, `OPENROAD_REVIEW_MODEL`,
-`OPENROAD_REVIEW_REPO_PATH`.
+`models.reviews` applies to `--engine pi` (`--engine agy` still runs one model
+from `models.stages.review` or `models.default`). `stages.judge` sets the model
+`bench` uses to grade findings. Environment overrides: `OPENROAD_REVIEW_HOME`,
+`OPENROAD_REVIEW_MODEL`, `OPENROAD_REVIEW_REPO_PATH`.
 
 ## Benchmark
 

@@ -2,8 +2,11 @@
 
 OpenROAD-review runs in CI as a composite action (directly or through the
 reusable workflow `.github/workflows/pr-review.yml`). It gates incoming events,
-checks out the PR head branch, runs the read-only solo reviewer using base-branch
-docs and skills, posts a non-blocking `COMMENT` review with inline findings, and
+checks out the PR head branch, runs three parallel read-only reviewers
+(`gemini-4-neon`, `gemini-helium`, `gemini-4-hydrogen`) using base-branch docs
+and skills, posts a non-blocking `COMMENT` review with `gemini-4-neon` inline
+findings plus collapsed-by-default model comparison and secondary model
+reports, and
 reports status through reactions, a neutral check run, and a notice when a review
 times out or fails.
 
@@ -34,7 +37,8 @@ The action's `gate` step decides whether a run should proceed:
   `"OpenROAD Review"` check run on the PR head commit, and `finalize` completes
   it with conclusion `neutral` (never failing the PR). The title reports finding
   counts (for example `"2 bugs, 1 question"`, `"No correctness findings"`,
-  `"Stopped early: 1 bug"`, `"Review timed out"`, or `"Review did not complete"`), and the summary lists
+  `"Stopped early: 1 bug"`, `"Incomplete: No correctness findings"`,
+  `"Review timed out"`, or `"Review did not complete"`), and the summary lists
   counts, model, cost, and a link to the posted review. Automatic
   `pull_request_target` runs skip it: their Actions job already shows on the PR
   head commit, so it would be a duplicate.
@@ -48,14 +52,18 @@ The action's `gate` step decides whether a run should proceed:
   says so, with a link to the workflow run. This covers automatic runs, which
   have no reaction or check run. The next successful review minimizes the
   notice. A cancelled run posts no notice, because a newer run replaced it or
-  someone stopped it. `post: "false"` also turns the notice off.
+  someone stopped it. `post: "false"` also turns the notice off. In multi-model
+  runs, if at least one model completes while another fails or times out, the
+  CLI posts the partial results cleanly and the job succeeds with an
+  `Incomplete:` check-run title and per-stage error list.
 - **Job status:** a failed or timed-out review does not fail the workflow job.
   If GitHub refuses an inline comment placement, the review is posted with every
   finding in the body, and other posting errors are retried twice.
-- **Outdated review minimization:** after a posted review that finished, `finalize`
-  minimizes earlier OpenROAD-review reviews and their inline comments as
-  `OUTDATED` via GraphQL (matched by the hidden `<!-- openroad-review -->`
-  marker, leaving the new review and human comments untouched).
+- **Outdated review minimization:** after a posted review that finished with no
+  stopped or failed stages, `finalize` minimizes earlier OpenROAD-review reviews
+  and their inline comments as `OUTDATED` via GraphQL (matched by the hidden
+  `<!-- openroad-review -->` marker, leaving the new review and human comments
+  untouched).
 
 ## Time limits
 
@@ -67,7 +75,8 @@ part of it. The gate turns it into two times, which the CLI gets as
 |---|---|---|
 | 2/3 | 30 minutes | Soft stop: the reviewer is asked to stop and submit its verified findings. The message arrives when the current model turn ends. |
 | 8/9 | 40 minutes | Last call: if nothing was submitted, the current turn is aborted, and the reviewer is asked again with `submit` as its only tool. |
-| 1 | 45 minutes | Hard stop: the process is killed, and `finalize` posts the timeout notice. |
+| `hard - 45s` | ~44 minutes 15s | In-process cutoff: unfinished model stages are aborted so completed sibling stages have time to persist, post, and label. |
+| 1 | 45 minutes | Hard stop: the process is killed, and `finalize` posts the timeout notice if nothing was posted. |
 
 A review that submits before the soft stop does not change. A reviewer
 that answers the soft stop without a submit gets the last call at once. If the
@@ -84,9 +93,11 @@ Stopped by SIGTERM in turn 5, after 52.3s without a response.
 ```
 
 `waited` is the time to the first output, and the last line appears only when the
-process is stopped. The CLI saves `transcripts/review.json` after every message,
-so a stopped review leaves its transcript in `review_dir`. The reusable workflow
-uploads it. A direct caller needs an upload step with `if: always()`.
+process is stopped. The CLI saves per-stage transcripts under `transcripts/`
+(`transcripts/review.json` for single-model runs, or `transcripts/review-<short>.json`
+for parallel runs) after every message, so a stopped review leaves its transcripts
+in `review_dir`. The reusable workflow uploads it. A direct caller needs an
+upload step with `if: always()`.
 
 ## Composite action inputs and outputs
 
@@ -97,9 +108,9 @@ uploads it. A direct caller needs an upload step with `if: always()`.
 | `auto_review` | `"true"` | Auto-review every non-draft PR, whoever the author, on `opened`, `reopened`, and `ready_for_review`. |
 | `app_id` | empty | Optional GitHub App ID or Client ID. See [docs/github-app.md](github-app.md). |
 | `private_key` | empty | Optional GitHub App private key PEM paired with `app_id`. |
-| `model` | `google/gemini-4-neon` | `provider/model-id`. |
+| `model` | `google/gemini-4-neon,google/gemini-helium,google/gemini-4-hydrogen` | `provider/model-id` or a comma-separated list for parallel `pi` agents. |
 | `thinking` | `high` | `off`, `low`, `medium`, `high`. |
-| `service_tier` | `priority` | `standard` or `priority`, for `google/*` models only. Google serves priority requests before standard ones, at 1.8 times the standard price per token for Gemini 4 Neon. Priority requests can still fail when the model is overloaded. Set `standard` for a Google model without a priority tier. The job log and summary show the tier that Google used for each model call. |
+| `service_tier` | `priority` | `standard` or `priority`, for `google/*` models only. Google serves priority requests before standard ones (at priority per-token pricing, e.g. 1.8 times standard on Gemini 4 Neon). Priority requests can still fail when the model is overloaded. Set `standard` for a Google model without a priority tier. The job log and summary show the tier that Google used for each model call. |
 | `profile` | empty | Optional profile overlay; empty means in-repo docs and skills only. |
 | `labels` | empty | Optional allowlist of extra PR labels the reviewer may add when posting (comma- or newline-separated; put each `name: description` hint on its own line). Empty disables PR labeling. |
 | `post` | `"true"` | `"false"` runs a dry run that only writes `review.md` and `findings.json`. |
@@ -147,7 +158,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 55
     steps:
-      - uses: The-OpenROAD-Project/OpenROAD-review@v1
+      - uses: The-OpenROAD-Project/OpenROAD-review@v2
         with:
           auto_review: "true"
           app_id: ${{ vars.OPENROAD_REVIEW_APP_ID }}
@@ -199,7 +210,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 55
     steps:
-      - uses: The-OpenROAD-Project/OpenROAD-review@v1
+      - uses: The-OpenROAD-Project/OpenROAD-review@v2
         with:
           auto_review: "false"
           app_id: ${{ vars.OPENROAD_REVIEW_APP_ID }}
@@ -209,9 +220,9 @@ jobs:
 
 ### Pinning a version
 
-`@v1` follows the latest `1.x` release. To pin exactly, use the release
-commit SHA with a version comment, e.g.
-`The-OpenROAD-Project/OpenROAD-review@<sha> # v1.0.0`; Dependabot's
+`@v2` follows the latest `2.x` release (`@v1` stays on `1.x`). To pin
+exactly, use the release commit SHA with a version comment, e.g.
+`The-OpenROAD-Project/OpenROAD-review@<sha> # v2.0.0`; Dependabot's
 `github-actions` ecosystem keeps that pin up to date.
 
 ## Reusable workflow (recommended)
@@ -229,7 +240,7 @@ result). The action runs the CLI with `--trace`, so the job log shows each tool
 call with its arguments, the model's thought summaries, and the timing, tokens,
 retries and errors of each model turn as they happen, and the job summary gets a per-stage table of time, tool calls, tokens and cost.
 Model output in the log has workflow commands (`::cmd::`, `##[cmd]`)
-neutralised, since it is shaped by untrusted PR content. Calling it at `@v1` keeps
+neutralised, since it is shaped by untrusted PR content. Calling it at `@v2` keeps
 workflow-level changes in one place across repositories. It declares
 `permissions: contents: read` for the recommended GitHub App setup (callers
 without an App should invoke the composite action directly with write
@@ -249,7 +260,7 @@ permissions:
 
 jobs:
   review:
-    uses: The-OpenROAD-Project/OpenROAD-review/.github/workflows/pr-review.yml@v1
+    uses: The-OpenROAD-Project/OpenROAD-review/.github/workflows/pr-review.yml@v2
     with:
       auto_review: true
       app_id: ${{ vars.OPENROAD_REVIEW_APP_ID }}
@@ -294,7 +305,9 @@ authenticate in your job and call the composite action directly with
   dependencies with `bun install --frozen-lockfile --production --ignore-scripts`.
 - **Offline model catalog and endpoint allowlist:** in CI (`CI` or
   `GITHUB_ACTIONS` set), model definitions come exclusively from the locked
-  bundled catalog (`allowModelNetwork: false`), and every resolved model's API
+  bundled catalog (`allowModelNetwork: false`, plus the offline
+  `gemini-helium` overlay in `src/core/agent.ts` registered from
+  `gemini-4-hydrogen`), and every resolved model's API
   `baseUrl` (plus `GOOGLE_CLOUD_LOCATION` and `GOOGLE_VERTEX_BASE_URL` for
   `google-vertex/*`) must match the provider's official HTTPS host before any
   request is sent.

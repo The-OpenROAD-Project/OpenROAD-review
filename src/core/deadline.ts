@@ -1,12 +1,16 @@
 /**
  * Makes a review that runs long submit what it has verified.
  *
- * The caller owns the hard stop (`timeout` in action.yml), which loses every
- * finding that was not submitted. Before it, a pi session gets two limits:
+ * The caller owns the hard stop (`timeout` in action.yml), which kills any
+ * stuck process. Before it, a pi session gets two cooperative limits and a
+ * pre-deadline cutoff:
  * 1. Soft stop: a steering message asks for `submit`. pi delivers it before the
  *    next model request, so a turn in flight ends first.
  * 2. Last call: the turn in flight is aborted, and a new prompt offers only
  *    `submit`. A model that answers the soft stop without a submit gets it at once.
+ * 3. Pre-deadline cutoff: up to 45s before `hard`, unfinished sessions are
+ *    aborted (and multi-model stages race a fallback timer) so completed
+ *    sibling stages still persist and post.
  */
 import type { AgentSession } from "@earendil-works/pi-coding-agent";
 
@@ -59,10 +63,18 @@ export function lastCallTime({ soft, hard }: Deadline): number {
 	return soft + ((hard - soft) * 2) / 3;
 }
 
-/** Applies both limits to one session. The owner must call `stop()` on every exit path. */
+/** Final in-process abort before the external hard deadline so finished sibling stages have time to persist, post, and label. */
+export function hardCutoffTime(d: Deadline): number {
+	const remaining = Math.max(0, d.hard - lastCallTime(d));
+	return d.hard - Math.min(45_000, Math.floor(remaining / 4));
+}
+
+/** Applies the soft stop, last call, and pre-deadline cutoff timers to one session. The owner must call `stop()` on every exit path. */
 export class DeadlineGuard {
 	/** The time for the last call has come. */
 	expired = false;
+	/** The hard cutoff fired; no further prompts should run. */
+	hardStopped = false;
 	private asked = false;
 	private runEnded = false;
 	private submittedEarly: boolean | undefined;
@@ -78,6 +90,7 @@ export class DeadlineGuard {
 		this.timers = [
 			setTimeout(() => this.softStop(), Math.max(0, deadline.soft - now)),
 			setTimeout(() => this.cutOff(), Math.max(0, lastCallTime(deadline) - now)),
+			setTimeout(() => this.hardStop(), Math.max(0, hardCutoffTime(deadline) - now)),
 		];
 		// pi's loop does not check for an abort between a tool call and the next
 		// turn, so without this it would still compact the session or log an empty turn.
@@ -107,6 +120,14 @@ export class DeadlineGuard {
 		if (this.submitted()) return this.endRun();
 		this.expired = true;
 		this.report("still no submit; aborting the current turn for one last request");
+		this.endRun();
+	}
+
+	private hardStop(): void {
+		if (this.submitted()) return this.endRun();
+		this.expired = true;
+		this.hardStopped = true;
+		this.report("hard cutoff reached; aborting unfinished stage so completed reviewers can post");
 		this.endRun();
 	}
 

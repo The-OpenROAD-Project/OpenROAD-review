@@ -9,9 +9,9 @@ import { Type } from "typebox";
 import { formatCheckRunSummary, formatCheckRunTitle } from "../src/action/finalize.ts";
 import { renderMarkdown, renderSummary } from "../src/cli/render.ts";
 import { stepSummary } from "../src/cli/trace.ts";
-import { runPiStage, type StageEvent, setModelRuntime } from "../src/core/agent.ts";
+import { emptyUsage, modelRuntime, runPiStage, type StageEvent, setModelRuntime } from "../src/core/agent.ts";
 import { DeadlineExpiredError, LAST_CALL_MESSAGE, lastCallTime, parseDeadline, SOFT_STOP_MESSAGE } from "../src/core/deadline.ts";
-import { assessmentProblem, review } from "../src/core/review.ts";
+import { assessmentProblem, review, runStageWithTimeout, type StageTimeoutResult } from "../src/core/review.ts";
 import { type RunResult, SoloOutput, STOPPED_EARLY_NO_FINDINGS, STOPPED_EARLY_NOTICE } from "../src/core/schema.ts";
 import { type TurnEvent, TurnLog } from "../src/core/turn-log.ts";
 import { buildReviewPayload } from "../src/source/github-post.ts";
@@ -495,7 +495,7 @@ describe("command line", () => {
 	const inSeconds = (n: number) => String(Math.ceil(Date.now() / 1000) + n);
 
 	test("a hard stop logs the request in flight and leaves the transcript", async () => {
-		const { proc, home } = startReview();
+		const { proc, home } = startReview("--model", "google/gemini-4-neon");
 		let log = "";
 		const decoder = new TextDecoder();
 		for await (const chunk of proc.stderr) {
@@ -518,7 +518,7 @@ describe("command line", () => {
 	}, 30_000);
 
 	test("exits like a timeout when the reviewer submits nothing before the limit", async () => {
-		const { proc } = startReview("--soft-deadline", inSeconds(2), "--deadline", inSeconds(9));
+		const { proc } = startReview("--model", "google/gemini-4-neon", "--soft-deadline", inSeconds(2), "--deadline", inSeconds(9));
 		const log = await new Response(proc.stderr).text();
 		expect(log).toContain("soft time limit reached");
 		expect(log).toContain("aborting the current turn");
@@ -553,4 +553,137 @@ describe("command line", () => {
 			expect(await spawn(...args, ...pastLimits).proc.exited).toBe(1);
 		}
 	}, 30_000);
+});
+
+describe("multi-model deadline", () => {
+	test("hard cutoff aborts a hung secondary stage so primary results return and incomplete secondary forces human-review", async () => {
+		const target = await resolveTarget({ kind: "commit", rev: repo.head }, { repoPath: repo.dir, repo: "org/repo" });
+		const piDir = mkdtempSync(join(tmpdir(), "openroad-review-hardcut-"));
+		const rt = await ModelRuntime.create({ authPath: join(piDir, "auth.json"), modelsPath: null, refreshOnCreate: false });
+		const prev = await modelRuntime();
+		const p = fauxProvider({
+			provider: "faux",
+			models: [{ id: "gemini-4-neon" }, { id: "gemini-4-hydrogen" }],
+		});
+		rt.registerNativeProvider(p.provider);
+		await rt.setRuntimeApiKey("faux", "test");
+		setModelRuntime(rt);
+		try {
+			let secondaryAborted = false;
+			const respond = (_ctx: unknown, options: { signal?: AbortSignal } | undefined, _s: unknown, model: { id: string }) => {
+				if (model.id === "gemini-4-neon") {
+					return fauxAssistantMessage(
+						fauxToolCall("submit", { merge_assessment: assessment("auto-merge"), findings: [] }),
+						{ stopReason: "toolUse" },
+					);
+				}
+				return new Promise<ReturnType<typeof fauxAssistantMessage>>((resolve) => {
+					options?.signal?.addEventListener("abort", () => {
+						secondaryAborted = true;
+						resolve(fauxAssistantMessage("aborted"));
+					});
+				});
+			};
+			p.setResponses([respond, respond, respond, respond, respond]);
+			const now = Date.now();
+			const out = await review({
+				target,
+				repoPath: repo.dir,
+				deadline: { soft: now + 300, hard: now + 1_500 },
+				models: {
+					default: { model: "faux/gemini-4-neon", thinking: "off" },
+					reviews: [
+						{ model: "faux/gemini-4-neon", thinking: "off" },
+						{ model: "faux/gemini-4-hydrogen", thinking: "off" },
+					],
+				},
+			});
+			expect(out.timedOut).toBe(false);
+			expect(secondaryAborted).toBe(true);
+			expect(out.result.merge_assessment?.verdict).toBe("human-review");
+			expect(out.result.merge_assessment?.focus?.length).toBeGreaterThan(0);
+			expect(out.result.reviews?.[0]?.stopped_early).toBeUndefined();
+			expect(out.result.reviews?.[1]?.timed_out).toBe(true);
+			const summary = stepSummary(out.result);
+			expect(summary).toContain("| review-neon | ok |");
+			expect(summary).toContain("| review-hydrogen | failed |");
+			const post = buildReviewPayload(out.result, out.diff);
+			expect(post.body.split("<details>")[0]).not.toContain("> **Review stopped early.**");
+			expect(post.body).toContain("Gemini 4 Hydrogen — Review did not complete");
+
+			const partialRun: RunResult = {
+				...out.result,
+				stopped_early: true,
+				reviews: [
+					out.result.reviews![0]!,
+					{
+						stage: "review-hydrogen",
+						model: "faux/gemini-4-hydrogen",
+						stopped_early: true,
+						merge_assessment: {
+							verdict: "human-review",
+							risk: "low",
+							rationale: "Interrupted.",
+							focus: [{ file: "openroad/rsz/src/Resizer.cc", why: "Verify." }],
+						},
+						findings: [],
+						hygiene: [],
+					},
+				],
+				usage: [out.result.usage[0]!, { ...out.result.usage[1]!, error: undefined }],
+			};
+			const softSubmitted = buildReviewPayload(partialRun, out.diff);
+			expect(softSubmitted.body.split("<details>")[0]).not.toContain("> **Review stopped early.**");
+			expect(softSubmitted.body).toContain("<summary>Gemini 4 Hydrogen —");
+			expect(softSubmitted.body).toContain("stopped early</summary>");
+			expect(stepSummary(partialRun)).toMatch(/\| review-neon \| ok \|[\s\S]*\| review-hydrogen \| stopped early \|/);
+		} finally {
+			setModelRuntime(prev);
+			rmSync(piDir, { recursive: true, force: true });
+		}
+	}, 15_000);
+
+	test("runStageWithTimeout snapshots captured transcript and drops late events/mutations on a hung stage", async () => {
+		const events: StageEvent[] = [];
+		const liveTranscript: unknown[] = [{ role: "user", content: "hi" }];
+		const settledLate = Promise.withResolvers<void>();
+		let releaseInvoke: (() => void) | undefined;
+
+		const res = await runStageWithTimeout(
+			{ name: "review-hydrogen", model: { model: "google/gemini-4-hydrogen" } },
+			40,
+			(onStageEvent) => {
+				onStageEvent({ type: "message", stage: "review-hydrogen", transcript: liveTranscript });
+				return new Promise<StageTimeoutResult<unknown>>((resolve) => {
+					releaseInvoke = () => {
+						liveTranscript.push({ role: "assistant", content: "late mutation" });
+						onStageEvent({
+							type: "end",
+							stage: "review-hydrogen",
+							usage: emptyUsage("review-hydrogen", "google/gemini-4-hydrogen"),
+						});
+						settledLate.resolve();
+						resolve({
+							output: undefined,
+							stoppedEarly: false,
+							timedOut: false,
+							usage: emptyUsage("review-hydrogen", "google/gemini-4-hydrogen"),
+							transcript: liveTranscript,
+						});
+					};
+				});
+			},
+			(e) => events.push(e),
+		);
+
+		expect(res.timedOut).toBe(true);
+		expect(res.usage.error).toContain("before the time limit");
+		expect(res.transcript).toEqual([{ role: "user", content: "hi" }]);
+		expect(events.filter((e) => e.type === "end")).toHaveLength(1);
+
+		releaseInvoke!();
+		await settledLate.promise;
+		expect(res.transcript).toEqual([{ role: "user", content: "hi" }]);
+		expect(events.filter((e) => e.type === "end")).toHaveLength(1);
+	});
 });

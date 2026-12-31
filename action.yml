@@ -1,9 +1,10 @@
 name: OpenROAD-review
 description: >-
-  Solo-agent AI code review of a pull request. Gates /review comments,
+  Parallel solo-agent AI code review of a pull request. Gates /review comments,
   auto-reviews every non-draft PR, reads the whole checked-out branch plus the
   repository's own review docs and skills (from the base commit), and posts a
-  non-blocking COMMENT review with inline findings.
+  non-blocking COMMENT review with inline findings for the primary model plus
+  collapsed secondary reports.
 author: The OpenROAD Project
 branding:
   icon: eye
@@ -42,9 +43,11 @@ inputs:
     required: false
     default: ""
   model:
-    description: Model reference as provider/model-id.
+    description: >-
+      Model reference(s) as provider/model-id, comma-separated for parallel
+      review agents (pi only).
     required: false
-    default: google/gemini-4-neon
+    default: google/gemini-4-neon,google/gemini-helium,google/gemini-4-hydrogen
   thinking:
     description: Thinking level (off, low, medium, high).
     required: false
@@ -52,7 +55,8 @@ inputs:
   service_tier:
     description: >-
       Service tier for google/* models: standard or priority. Priority costs
-      1.8 times the standard price per token for Gemini 4 Neon.
+      1.8 times the standard price per token for Gemini 4 Neon (applied across
+      priority-served Google responses in local cost estimates).
     required: false
     default: priority
   profile:

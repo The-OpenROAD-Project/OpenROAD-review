@@ -722,6 +722,15 @@ describe("check-run formatting", () => {
 		expect(formatCheckRunTitle("cancelled", undefined)).toBe("Review did not complete");
 		expect(formatCheckRunTitle("timed_out", undefined)).toBe("Review timed out");
 		expect(formatCheckRunTitle("success", undefined)).toBe("Review did not complete");
+		expect(
+			formatCheckRunTitle("success", {
+				...makeRunResult([]),
+				usage: [
+					{ ...makeRunResult([]).usage[0]!, stage: "review-neon" },
+					{ ...makeRunResult([]).usage[0]!, stage: "review-hydrogen", error: "503" },
+				],
+			}),
+		).toBe("Incomplete: No correctness findings");
 	});
 
 	test("formats summary with counts, model, cost, and review link", () => {
@@ -742,6 +751,34 @@ describe("check-run formatting", () => {
 			merge_assessment: { verdict: "auto-merge", risk: "low", rationale: "Tests only." },
 		});
 		expect(assessed).toContain("- **Merge assessment:** auto-merge (risk: low)");
+
+		const reviewUrl = "https://github.com/org/repo/pull/42#pullrequestreview-100";
+		const multiSummary = formatCheckRunSummary(
+			"success",
+			{
+				...makeRunResult([makeFinding("F1", "bug")], 2.5),
+				usage: [
+					{ ...makeRunResult([], 1).usage[0]!, stage: "review-neon", model: "google/gemini-4-neon" },
+					{ ...makeRunResult([], 1).usage[0]!, stage: "review-helium", model: "google/gemini-helium" },
+					{ ...makeRunResult([], 1).usage[0]!, stage: "review-hydrogen", model: "google/gemini-4-hydrogen", error: "503" },
+				],
+			},
+			{
+				review_id: 100,
+				node_id: "PRR_new",
+				url: reviewUrl,
+				inline_count: 1,
+			},
+		);
+		expect(multiSummary).toContain("google/gemini-4-neon");
+		expect(multiSummary).toContain("google/gemini-helium");
+		expect(multiSummary).toContain("google/gemini-4-hydrogen");
+		expect(multiSummary).toContain("review-hydrogen");
+		expect(multiSummary).toContain("503");
+		const reviewPos = multiSummary.indexOf(reviewUrl);
+		const incompletePos = multiSummary.indexOf("Incomplete stages");
+		expect(reviewPos).toBeGreaterThanOrEqual(0);
+		expect(incompletePos).toBeGreaterThan(reviewPos);
 	});
 });
 
@@ -924,12 +961,26 @@ describe("finalize minimization selection and runFinalize", () => {
 			const reactCall = calls.find((c) => c.url.endsWith("/reactions"));
 			expect(reactCall?.body).toEqual({ content: "rocket" });
 
-			// An incomplete review leaves the earlier ones visible.
+			// An incomplete review (stopped early or failed stage) leaves earlier reviews visible.
 			writeFileSync(join(runDir, "findings.json"), JSON.stringify({ ...makeRunResult([makeFinding("F1", "bug")], 1.5), stopped_early: true }));
 			minimized.length = 0;
 			const early = await finalize();
 			expect(early.reactionAdded).toBe("rocket");
 			expect(early.minimizedIds).toEqual([]);
+			expect(minimized).toEqual([]);
+			expect(warnings).toEqual([]);
+
+			const baseResult = makeRunResult([makeFinding("F1", "bug")], 1.5);
+			writeFileSync(
+				join(runDir, "findings.json"),
+				JSON.stringify({
+					...baseResult,
+					usage: [baseResult.usage[0]!, { ...baseResult.usage[0]!, stage: "review-hydrogen", error: "503" }],
+				}),
+			);
+			const partialFail = await finalize();
+			expect(partialFail.reactionAdded).toBe("rocket");
+			expect(partialFail.minimizedIds).toEqual([]);
 			expect(minimized).toEqual([]);
 			expect(warnings).toEqual([]);
 		} finally {

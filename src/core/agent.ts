@@ -201,6 +201,42 @@ export function assertAllowedModelEndpoint(
 	}
 }
 
+/**
+ * Registers Google models missing from the offline bundled catalog (e.g. CI).
+ * Helium pricing ($1.5/$7.5/$0.075 per 1M) matches the pi.dev model catalog and
+ * Hydrogen's base entry while keeping its own thinking-level map.
+ */
+export function ensureBundledGoogleModels(rt: ModelRuntime): void {
+	const register = (provider: "google" | "google-vertex", displayName: string) => {
+		if (rt.getModel(provider, "gemini-helium")) return;
+		const hydrogen = rt.getModel(provider, "gemini-4-hydrogen");
+		if (!hydrogen) return;
+		const existing = [...rt.getAllModels(provider)] as Parameters<ModelRuntime["registerProvider"]>[1]["models"];
+		rt.registerProvider(provider, {
+			models: [
+				...(existing ?? []),
+				{
+					...hydrogen,
+					type: "chat",
+					id: "gemini-helium",
+					name: displayName,
+					thinkingLevelMap: {
+						off: null,
+						minimal: "minimal",
+						low: "low",
+						medium: "medium",
+						high: "high",
+						xhigh: "xhigh",
+						max: null,
+					},
+				},
+			],
+		});
+	};
+	register("google", "Gemini Helium");
+	register("google-vertex", "Gemini Helium");
+}
+
 let runtime: Promise<ModelRuntime> | undefined;
 let customRuntime = false;
 
@@ -220,6 +256,7 @@ export function modelRuntime(): Promise<ModelRuntime> {
 			openai: process.env.OPENAI_API_KEY,
 		};
 		for (const [provider, key] of Object.entries(keys)) if (key) await rt.setRuntimeApiKey(provider, key);
+		ensureBundledGoogleModels(rt);
 		return rt;
 	})();
 	return runtime;
@@ -276,7 +313,7 @@ export function emptyUsage(stage: string, model: string): StageUsage {
 	};
 }
 
-/** Google's priority list prices for Gemini 4 Neon are 1.8 times standard for input, output and cached input. */
+/** Google's priority list prices for Gemini 4 Neon are 1.8 times standard; applied uniformly to priority-served calls. */
 const PRIORITY_PRICE_FACTOR = 1.8;
 
 /**
@@ -618,11 +655,13 @@ export async function runPiStage<S extends TSchema>(spec: StageSpec<S>, onEvent?
 					);
 				await session.prompt(spec.task);
 				const pending = () => submit.result() === undefined;
-				for (let i = 0; i < NUDGES && pending() && !guard?.stoppedEarly; i++)
+				for (let i = 0; i < NUDGES && pending() && !guard?.stoppedEarly && !guard?.hardStopped; i++)
 					await session.prompt("You have not called `submit` yet. Call `submit` now with your final result.");
-				for (let i = 0; i < NUDGES && pending() && guard?.stoppedEarly && !guard.expired; i++) await guard.lastCall();
+				for (let i = 0; i < NUDGES && pending() && guard?.stoppedEarly && !guard.expired && !guard.hardStopped; i++)
+					await guard.lastCall();
 				// Counted separately: the guard can abort an earlier call, and the time left is for this one.
-				for (let i = 0; i < NUDGES && pending() && guard?.expired; i++) await guard.lastCall();
+				for (let i = 0; i < NUDGES && pending() && guard?.expired && !guard.hardStopped; i++)
+					await guard.lastCall();
 				const stats = session.getSessionStats();
 				usage.input_tokens = stats.tokens.input;
 				usage.output_tokens = stats.tokens.output;
