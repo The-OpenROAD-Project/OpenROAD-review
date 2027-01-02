@@ -57,6 +57,10 @@ export interface RepoContext {
 	skills: RepoSkill[];
 }
 
+function trimmedString(value: unknown): string | undefined {
+	return typeof value === "string" ? value.trim() || undefined : undefined;
+}
+
 async function readBlob(repoPath: string, rev: string, path: string): Promise<string | undefined> {
 	const res = await gitRaw(repoPath, ["show", `${rev}:${path}`]);
 	if (res.code !== 0) return undefined;
@@ -120,16 +124,30 @@ export async function discoverRepoContext(view: RepoView, trustSide: Side = "bas
 		if (!dirName) continue;
 		const raw = await readBlob(view.repoPath, rev, path);
 		if (!raw) continue;
-		const { frontmatter, body } = parseFrontmatter<{ name?: string; description?: string }>(raw);
-		const name = (frontmatter.name?.trim() || dirName).toLowerCase();
+		let frontmatter: Record<string, unknown> = {};
+		let body = raw;
+		let invalidFrontmatter = false;
+		try {
+			const parsed = parseFrontmatter<Record<string, unknown>>(raw);
+			if (parsed.frontmatter && typeof parsed.frontmatter === "object" && !Array.isArray(parsed.frontmatter)) {
+				frontmatter = parsed.frontmatter;
+			}
+			body = parsed.body;
+		} catch {
+			// Fall back to directory name and raw content when YAML frontmatter is malformed.
+			invalidFrontmatter = true;
+		}
+		const name = (trimmedString(frontmatter.name) ?? dirName).toLowerCase();
 		if (seenSkillNames.has(name)) continue;
 		seenSkillNames.add(name);
 
-		const firstLine = body
-			.split("\n")
-			.map((l) => l.trim())
-			.find((l) => l && !l.startsWith("#"));
-		const description = (frontmatter.description?.trim() || firstLine || `Skill at ${path}`).replace(/\s+/g, " ");
+		const firstLine = invalidFrontmatter
+			? undefined
+			: body
+					.split("\n")
+					.map((l) => l.trim())
+					.find((l) => l && !l.startsWith("#"));
+		const description = (trimmedString(frontmatter.description) ?? firstLine ?? `Skill at ${path}`).replace(/\s+/g, " ");
 		const dir = dirname(path);
 		const prefix = `${dir}/`;
 		const extraFiles = [...blobs.keys()]
