@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DEFAULT_REVIEW_MODELS } from "../src/cli/config.ts";
 
 interface Step {
 	id?: string;
@@ -556,4 +557,10 @@ done
 			expect(await Bun.file(marker).exists()).toBe(false);
 		});
 	});
+});
+
+test("reusable workflow model default matches action.yml", () => {
+	const wf = readYaml<{ on: { workflow_call: { inputs: Record<string, { default: string }> } } }>(".github/workflows/pr-review.yml");
+	expect(wf.on.workflow_call.inputs.model!.default).toBe(action.inputs.model!.default);
+	expect(action.inputs.model!.default).toBe(DEFAULT_REVIEW_MODELS.join(","));
 });

@@ -34,6 +34,7 @@ export type Severity = Static<typeof Severity>;
 /** A verified bug or open question reported to the reviewer. */
 export const Finding = Type.Object({
 	id: Type.String(),
+	model: Type.Optional(Type.String({ description: "Model that produced this finding in multi-model runs." })),
 	title: Type.String(),
 	severity: Severity,
 	kind: Type.Union([Type.Literal("bug"), Type.Literal("question")], {
@@ -140,7 +141,7 @@ export type MergeAssessment = Static<typeof MergeAssessment>;
 
 export const SoloOutputBase = Type.Object({
 	merge_assessment: MergeAssessment,
-	findings: Type.Array(Type.Omit(Finding, ["id"])),
+	findings: Type.Array(Type.Omit(Finding, ["id", "model"])),
 	hygiene: Type.Optional(Type.Array(HygieneItem)),
 });
 export type SoloOutputBase = Static<typeof SoloOutputBase>;
@@ -155,6 +156,19 @@ export const SoloOutput = Type.Object({
 	),
 });
 export type SoloOutput = Static<typeof SoloOutput>;
+
+export const ModelReview = Type.Object({
+	stage: Type.String(),
+	model: Type.String(),
+	stopped_early: Type.Optional(Type.Boolean()),
+	timed_out: Type.Optional(Type.Boolean()),
+	merge_assessment: Type.Optional(MergeAssessment),
+	findings: Type.Array(Finding),
+	hygiene: Type.Array(HygieneItem),
+	labels: Type.Optional(Type.Array(Type.String())),
+	error: Type.Optional(Type.String()),
+});
+export type ModelReview = Static<typeof ModelReview>;
 
 export const EngineName = Type.Union([Type.Literal("pi"), Type.Literal("agy")]);
 export type EngineName = Static<typeof EngineName>;
@@ -185,6 +199,8 @@ export const RunResult = Type.Object({
 	hygiene: Type.Array(HygieneItem),
 	/** Labels chosen from the configured allowlist; absent when labeling was not configured. */
 	labels: Type.Optional(Type.Array(Type.String())),
+	/** Per-model review outputs when multiple parallel review agents ran. */
+	reviews: Type.Optional(Type.Array(ModelReview)),
 	usage: Type.Array(StageUsage),
 	totals: Type.Object({
 		input_tokens: Type.Integer(),
@@ -230,13 +246,14 @@ function urlPath(file: string): string {
  */
 export function formatMergeAssessment(
 	a: MergeAssessment | undefined,
-	opts: { blobUrl?: string; code?: (s: string) => string } = {},
+	opts: { blobUrl?: string; code?: (s: string) => string; model?: string } = {},
 ): string {
+	const modelTag = opts.model ? ` model=${opts.model}` : "";
 	if (!a) {
 		return [
 			"**Merge assessment: human-review** (no assessment: the review did not complete)",
 			"",
-			"<!-- openroad-review:merge-assessment verdict=none risk=none -->",
+			`<!-- openroad-review:merge-assessment${modelTag} verdict=none risk=none -->`,
 		].join("\n");
 	}
 	const code = opts.code ?? ((s: string) => `\`${s}\``);
@@ -252,6 +269,51 @@ export function formatMergeAssessment(
 		out.push("");
 	}
 	if (a.lower_priority?.trim()) out.push(`**Lower priority:** ${a.lower_priority.trim()}`, "");
-	out.push(`<!-- openroad-review:merge-assessment verdict=${a.verdict} risk=${a.risk} -->`);
+	out.push(`<!-- openroad-review:merge-assessment${modelTag} verdict=${a.verdict} risk=${a.risk} -->`);
 	return out.join("\n");
+}
+
+const MODEL_DISPLAY_NAMES: Record<string, string> = {
+	"google/gemini-4-neon": "Gemini 4 Neon",
+	"google/gemini-helium": "Gemini Helium",
+	"google/gemini-4-hydrogen": "Gemini 4 Hydrogen",
+	"google-vertex/gemini-4-neon": "Gemini 4 Neon",
+	"google-vertex/gemini-helium": "Gemini Helium",
+	"google-vertex/gemini-4-hydrogen": "Gemini 4 Hydrogen",
+};
+
+/** Strips the provider prefix from a `provider/model-id` reference. */
+export function shortModelId(model: string): string {
+	const slash = model.indexOf("/");
+	return slash >= 0 ? model.slice(slash + 1) : model;
+}
+
+/** Human-readable display label for a model reference (without parenthesized raw ID). */
+export function modelDisplayName(model: string): string {
+	return MODEL_DISPLAY_NAMES[model] ?? MODEL_DISPLAY_NAMES[`google/${shortModelId(model)}`] ?? shortModelId(model);
+}
+
+/** The configured primary model review (always index 0; never promotes secondaries on primary failure). */
+export function primaryModelReview(reviews: readonly ModelReview[]): ModelReview {
+	return reviews[0]!;
+}
+
+/** Resolves the top-level assessment so visible text and markers match the aggregate verdict and risk. */
+export function effectivePrimaryAssessment(
+	primary: ModelReview,
+	aggregate: MergeAssessment | undefined,
+): MergeAssessment | undefined {
+	if (!primary.merge_assessment) return aggregate;
+	if (!aggregate) return primary.merge_assessment;
+	if (aggregate.verdict === primary.merge_assessment.verdict && aggregate.risk === primary.merge_assessment.risk) {
+		return primary.merge_assessment;
+	}
+	const escalated = aggregate.verdict !== primary.merge_assessment.verdict ? "verdict" : "risk";
+	return {
+		verdict: aggregate.verdict,
+		risk: aggregate.risk,
+		rationale: `Combined ${escalated} escalated to ${aggregate.verdict} (risk: ${aggregate.risk}; ${aggregate.rationale.trim()}). Primary (${modelDisplayName(primary.model)}): ${primary.merge_assessment.rationale.trim()}`,
+		focus: aggregate.focus?.length ? aggregate.focus : primary.merge_assessment.focus,
+		...(primary.merge_assessment.lower_priority ? { lower_priority: primary.merge_assessment.lower_priority } : {}),
+	};
 }

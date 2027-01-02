@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { formatCheckRunSummary } from "../src/action/finalize.ts";
-import { assertAllowedModelEndpoint, isModelNetworkAllowed, redactCloudProject } from "../src/core/agent.ts";
+import { assertAllowedModelEndpoint, ensureBundledGoogleModels, isModelNetworkAllowed, redactCloudProject } from "../src/core/agent.ts";
 import { isAllowedGitCommand } from "../src/core/agy-git.ts";
 import type { RunResult } from "../src/core/schema.ts";
 import { assertLocalExecAllowed, isCiEnvironment } from "../src/core/tools.ts";
@@ -316,7 +316,7 @@ describe("Model catalog offline mode and endpoint allowlist", () => {
 		expect(summary).not.toContain("505614477936");
 	});
 
-	test("bundled offline catalog contains google and google-vertex gemini-4-neon on official hosts", async () => {
+	test("bundled offline catalog contains google and google-vertex gemini-4-neon and registers gemini-helium fallback on official hosts", async () => {
 		const dir = mkdtempSync(join(tmpdir(), "or-catalog-"));
 		try {
 			const rt = await ModelRuntime.create({
@@ -324,13 +324,18 @@ describe("Model catalog offline mode and endpoint allowlist", () => {
 				modelsPath: join(dir, "models.json"),
 				allowModelNetwork: false,
 			});
-			const neon = rt.getModel("google", "gemini-4-neon");
-			expect(neon).toBeDefined();
-			expect(() => assertAllowedModelEndpoint(neon!)).not.toThrow();
+			ensureBundledGoogleModels(rt);
+			for (const id of ["gemini-4-neon", "gemini-helium", "gemini-4-hydrogen"]) {
+				const m = rt.getModel("google", id);
+				expect(m).toBeDefined();
+				expect(() => assertAllowedModelEndpoint(m!)).not.toThrow();
+			}
 
-			const vertexNeon = rt.getModel("google-vertex", "gemini-4-neon");
-			expect(vertexNeon).toBeDefined();
-			expect(() => assertAllowedModelEndpoint(vertexNeon!)).not.toThrow();
+			for (const id of ["gemini-4-neon", "gemini-helium"]) {
+				const vm = rt.getModel("google-vertex", id);
+				expect(vm).toBeDefined();
+				expect(() => assertAllowedModelEndpoint(vm!)).not.toThrow();
+			}
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
 		}

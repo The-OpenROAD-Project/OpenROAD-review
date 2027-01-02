@@ -9,7 +9,7 @@ import { OPENROAD_REVIEW_HOME, resolveModel } from "../core/agent.ts";
 import { DeadlineExpiredError, parseDeadline } from "../core/deadline.ts";
 import { parseLabelSpecs } from "../core/labels.ts";
 import { loadProfile, type Profile } from "../core/profile.ts";
-import { review, TOOL_VERSION } from "../core/review.ts";
+import { review, reviewModelsFor, TOOL_VERSION } from "../core/review.ts";
 import { assertLocalExecAllowed } from "../core/tools.ts";
 import type { TurnEvent } from "../core/turn-log.ts";
 import { gitRaw } from "../source/git.ts";
@@ -28,7 +28,7 @@ import { renderSummary } from "./render.ts";
 import { runDirFor, writeRun, writeTranscript } from "./runs.ts";
 import { stepSummary, stopLine, tierNote, traceLines } from "./trace.ts";
 
-const HELP = `openroad-review ${TOOL_VERSION}: generalized solo-agent AI code reviewer. Writes a draft by default; posts to GitHub only with --post.
+const HELP = `openroad-review ${TOOL_VERSION}: parallel multi-model AI code reviewer. Writes a draft by default; posts to GitHub only with --post.
 
 Usage:
   openroad-review <pr-number | pr-url>       review a pull request
@@ -47,7 +47,7 @@ Options:
   --base-sha <sha>     known PR base commit SHA (skips redundant git fetch when already in the checkout)
   --profile <dir>      optional profile overlay (default: none; uses in-repo docs & skills)
   --engine pi|agy      agent harness (default pi; agy kept for benchmarking)
-  --model <p/id>       model for review, e.g. google/gemini-4-neon (or OPENROAD_REVIEW_MODEL)
+  --model <p/id,...>   model(s) for review, comma-separated (default: neon, helium, hydrogen on pi)
   --thinking <level>   thinking level: off, low, medium, high (default high)
   --service-tier <t>   service tier for google/* models: standard, priority (default: standard)
   --allow-exec         local-only: enable shell & file edit tools in isolated checkout (blocked in CI)
@@ -122,7 +122,7 @@ async function doctor(cfg: ReturnType<typeof loadConfig>): Promise<number> {
 			check(remote.code === 0, `remote reachable: ${detected.remoteUrl}`, remote.stderr.trim());
 		}
 	}
-	const models = [cfg.models.default, ...Object.values(cfg.models.stages ?? {})];
+	const models = [cfg.models.default, ...(cfg.models.reviews ?? []), ...Object.values(cfg.models.stages ?? {})];
 	for (const m of new Set(models.map((x) => x.model))) {
 		try {
 			const { rt, model } = await resolveModel(m);
@@ -280,16 +280,33 @@ async function main(argv: string[]): Promise<number> {
 		expectHead,
 		baseSha,
 	});
+	const reviewModels = reviewModelsFor(cfg.models);
 	log(
-		`Reviewing ${target.base.slice(0, 12)}..${target.head.slice(0, 12)}: ${target.files.length} files, +${target.additions} −${target.deletions}; model ${cfg.models.default.model}, ${cfg.engine}${allowExec ? ", local-exec" : ""}`,
+		`Reviewing ${target.base.slice(0, 12)}..${target.head.slice(0, 12)}: ${target.files.length} files, +${target.additions} −${target.deletions}; ${reviewModels.length > 1 ? "models" : "model"} ${reviewModels.map((m) => m.model).join(", ")}, ${cfg.engine}${allowExec ? ", local-exec" : ""}`,
 	);
 	const dir = runDirFor(cfg.runsDir, target, new Date().toISOString());
-	let lastTurn: { event: TurnEvent; at: number } | undefined;
+	const lastTurnByStage = new Map<string, { event: TurnEvent; at: number }>();
+	const finishedStages = new Set<string>();
 	// The default action would kill the run without a word about the request in flight.
 	for (const [signal, code] of [["SIGTERM", 143], ["SIGINT", 130]] as const) {
 		process.once(signal, () => {
-			const seconds = lastTurn ? Math.round((performance.now() - lastTurn.at) / 100) / 10 : 0;
-			log(stopLine(signal, lastTurn?.event, seconds));
+			const active = [...lastTurnByStage.entries()].filter(([stage]) => !finishedStages.has(stage));
+			if (active.length === 0) {
+				log(
+					finishedStages.size > 0
+						? `Stopped by ${signal} after the review stages finished.`
+						: stopLine(signal, undefined, 0),
+				);
+			} else if (active.length === 1) {
+				const [, last] = active[0]!;
+				const seconds = Math.round((performance.now() - last.at) / 100) / 10;
+				log(stopLine(signal, last.event, seconds));
+			} else {
+				for (const [stage, last] of active) {
+					const seconds = Math.round((performance.now() - last.at) / 100) / 10;
+					log(`[${stage}] ${stopLine(signal, last.event, seconds)}`);
+				}
+			}
 			process.exit(code);
 		});
 	}
@@ -308,24 +325,29 @@ async function main(argv: string[]): Promise<number> {
 		onEvent: (e) => {
 			if (values.trace) for (const line of traceLines(e)) log(`    ${line}`);
 			if (e.type === "message") writeTranscript(dir, e.stage, e.transcript);
-			if (e.type === "model") lastTurn = { event: e.event, at: performance.now() };
+			if (e.type === "model") lastTurnByStage.set(e.stage, { event: e.event, at: performance.now() });
 			if (e.type === "deadline") log(`  ! ${e.stage}: ${e.message}`);
 			if (e.type === "start") log(`  … ${e.stage}`);
-			if (e.type === "end")
+			if (e.type === "end") {
+				finishedStages.add(e.stage);
 				log(
 					`  ${e.usage.error ? "✗" : "✓"} ${e.stage} (${e.usage.seconds}s, ${e.usage.tool_calls} tool calls, $${e.usage.cost_usd.toFixed(2)}${tierNote(e.usage)})${e.usage.error ? `: ${e.usage.error}` : ""}`,
 				);
+			}
 		},
 	});
 	writeRun(dir, output);
 	const summaryFile = process.env.GITHUB_STEP_SUMMARY;
 	if (values.trace && summaryFile) appendFileSync(summaryFile, stepSummary(output.result));
 
-	const failed = output.result.usage.find((u) => u.error);
-	if (failed) {
+	const failed = output.result.usage.filter((u) => u.error);
+	if (failed.length === output.result.usage.length) {
 		// An incomplete review must never look like a clean one on the PR.
-		log(`Review did not complete (${failed.stage}: ${failed.error}); nothing posted. Draft: ${join(dir, "review.md")}`);
+		log(`Review did not complete (${failed.map((u) => `${u.stage}: ${u.error}`).join("; ")}); nothing posted. Draft: ${join(dir, "review.md")}`);
 		return output.timedOut ? EXIT_TIMED_OUT : 1;
+	}
+	if (failed.length > 0) {
+		log(`Warning: ${failed.length} of ${output.result.usage.length} model review(s) did not complete (${failed.map((u) => `${u.stage}: ${u.error}`).join("; ")}).`);
 	}
 
 	if (values.post && target.pr !== undefined) {
@@ -339,7 +361,7 @@ async function main(argv: string[]): Promise<number> {
 				posted = await postPullRequestReview(repo, pr, buildReviewPayload(output.result, output.diff, { inline }));
 			} catch (err) {
 				if (err instanceof PostReviewError && err.unprocessable && inline) {
-					// GitHub refused an inline placement: post every finding in the body.
+					// GitHub refused an inline placement or inline comment length: post every finding in the capped body.
 					log(`GitHub rejected the inline comments (${err.detail}); posting all findings in the review body.`);
 					inline = false;
 				} else if (attempt < 3 && !(err instanceof PostReviewError && err.unprocessable)) {

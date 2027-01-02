@@ -1,5 +1,5 @@
 /**
- * review(): runs a single solo review agent over a checked-out branch,
+ * review(): runs solo review agent session(s) over a checked-out branch,
  * independent of terminal and output files so a CLI, a benchmark, or a CI
  * runner can drive it.
  */
@@ -10,6 +10,7 @@ import { discoverRepoContext, formatRepoContext, partitionRepoSkills } from "../
 import type { ResolvedTarget } from "../source/target.ts";
 import { Workspace } from "../source/workspace.ts";
 import {
+	emptyUsage,
 	type Engine,
 	type ModelChoice,
 	piEngine,
@@ -17,11 +18,17 @@ import {
 	type StageEvent,
 } from "./agent.ts";
 import { AgyEngine } from "./agy.ts";
-import type { Deadline } from "./deadline.ts";
+import { type Deadline, hardCutoffTime } from "./deadline.ts";
 import { formatLabelsPromptSection, type LabelSpec, normalizeSelectedLabels } from "./labels.ts";
 import { ENGINE_PROMPTS_DIR, fingerprint, matchesAny, notesFor, type Profile } from "./profile.ts";
 import {
 	type EngineName,
+	type Finding,
+	type HygieneItem,
+	type MergeAssessment,
+	type ModelReview,
+	primaryModelReview,
+	type ReviewFocus,
 	type RunResult,
 	type Severity,
 	SoloOutput,
@@ -38,11 +45,33 @@ export type StageKind = "review" | "judge";
 
 export interface ModelConfig {
 	default: ModelChoice;
+	/** Parallel review models (pi only). Falls back to `[modelFor(config, "review")]` when omitted. */
+	reviews?: ModelChoice[];
 	stages?: Partial<Record<StageKind, ModelChoice>>;
 }
 
 export function modelFor(config: ModelConfig, kind: StageKind): ModelChoice {
 	return config.stages?.[kind] ?? config.default;
+}
+
+export function reviewModelsFor(config: ModelConfig): ModelChoice[] {
+	return config.reviews?.length ? config.reviews : [modelFor(config, "review")];
+}
+
+/** Unique stage names for review runs: `"review"` for one model, `"review-<short>"` for multiple. */
+export function reviewStageNames(models: readonly ModelChoice[]): string[] {
+	if (models.length <= 1) return ["review"];
+	const used = new Set<string>();
+	return models.map((m) => {
+		const id = m.model.split("/").pop() ?? m.model;
+		const short = id.replace(/^gemini-(?:\d+-)?/i, "").replace(/[^a-z0-9-]+/gi, "-").replace(/^-+|-+$/g, "").toLowerCase() || "model";
+		const base = `review-${short}`;
+		let name = base;
+		let n = 2;
+		while (used.has(name)) name = `${base}-${n++}`;
+		used.add(name);
+		return name;
+	});
 }
 
 export interface ReviewInput {
@@ -111,6 +140,92 @@ export function assessmentProblem(s: SoloOutput, stoppedEarly = false): string |
 }
 
 const SEVERITY_ORDER: Record<Severity, number> = { critical: 0, high: 1, medium: 2, low: 3 };
+const RISK_ORDER: Record<MergeAssessment["risk"], number> = { low: 0, medium: 1, high: 2 };
+const HYGIENE_PRIORITY: Record<HygieneItem["status"], number> = { flag: 0, ok: 1, "n/a": 2 };
+
+function sortRawFindings<T extends { kind: "bug" | "question"; severity: Severity }>(items: readonly T[]): T[] {
+	return [...items].sort(
+		(a, b) =>
+			Number(a.kind === "question") - Number(b.kind === "question") ||
+			SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity],
+	);
+}
+
+function aggregateMergeAssessments(reviews: readonly ModelReview[], fallbackFile: string): MergeAssessment | undefined {
+	const submitted = reviews.filter((r): r is ModelReview & { merge_assessment: MergeAssessment } => r.merge_assessment !== undefined);
+	if (submitted.length === 0) return undefined;
+
+	const maxRisk = submitted.reduce<MergeAssessment["risk"]>(
+		(best, r) => (RISK_ORDER[r.merge_assessment.risk] > RISK_ORDER[best] ? r.merge_assessment.risk : best),
+		"low",
+	);
+	const incompleteCount = reviews.filter((r) => r.error || r.stopped_early).length;
+	const humanReviews = submitted.filter((r) => r.merge_assessment.verdict === "human-review");
+	const verdict: MergeAssessment["verdict"] =
+		incompleteCount > 0 || humanReviews.length > 0 || submitted.some((r) => r.findings.length > 0)
+			? "human-review"
+			: "auto-merge";
+
+	const pool = verdict === "human-review" && humanReviews.length > 0 ? humanReviews : submitted;
+	const primary = [...pool].sort((a, b) => RISK_ORDER[b.merge_assessment.risk] - RISK_ORDER[a.merge_assessment.risk])[0]!.merge_assessment;
+
+	let rationale = primary.rationale.trim();
+	if (verdict === "human-review" && (humanReviews.length < reviews.length || incompleteCount > 0)) {
+		const extra = incompleteCount > 0 ? ` (${incompleteCount} incomplete)` : "";
+		rationale = `${humanReviews.length} of ${reviews.length} model(s) recommend human-review${extra}. ${rationale}`;
+	}
+
+	if (verdict === "auto-merge") {
+		return { verdict, risk: maxRisk, rationale };
+	}
+
+	const focus: ReviewFocus[] = [];
+	const seenFocus = new Set<string>();
+	for (const r of [...pool].sort((a, b) => RISK_ORDER[b.merge_assessment.risk] - RISK_ORDER[a.merge_assessment.risk])) {
+		for (const item of r.merge_assessment.focus ?? []) {
+			const key = `${item.file}:${item.line ?? ""}:${item.end_line ?? ""}`;
+			if (seenFocus.has(key)) continue;
+			seenFocus.add(key);
+			focus.push(item);
+		}
+	}
+	if (focus.length === 0) {
+		focus.push({
+			file: fallbackFile,
+			why: "Review the change manually because not all review agents completed cleanly.",
+		});
+	}
+
+	return {
+		verdict,
+		risk: maxRisk,
+		rationale,
+		focus,
+		...(primary.lower_priority ? { lower_priority: primary.lower_priority } : {}),
+	};
+}
+
+function aggregateHygiene(reviews: readonly ModelReview[]): HygieneItem[] {
+	const byCheck = new Map<string, HygieneItem[]>();
+	const extras: HygieneItem[] = [];
+	for (const r of reviews) {
+		for (const h of r.hygiene) {
+			if (h.check === "embedded-instructions") {
+				extras.push(h);
+				continue;
+			}
+			const list = byCheck.get(h.check) ?? [];
+			list.push(h);
+			byCheck.set(h.check, list);
+		}
+	}
+	const out: HygieneItem[] = [];
+	for (const items of byCheck.values()) {
+		const best = [...items].sort((a, b) => HYGIENE_PRIORITY[a.status] - HYGIENE_PRIORITY[b.status])[0]!;
+		out.push(best);
+	}
+	return [...out, ...extras];
+}
 
 export async function review(input: ReviewInput): Promise<ReviewOutput> {
 	if (input.target.files.length === 0 || input.target.base === input.target.head) {
@@ -119,11 +234,18 @@ export async function review(input: ReviewInput): Promise<ReviewOutput> {
 		);
 	}
 	const engineName: EngineName = input.engine ?? "pi";
+	const reviewModels = reviewModelsFor(input.models);
+	if (reviewModels.length > 1 && engineName !== "pi") {
+		throw new Error("Parallel multi-model reviews are only supported with --engine pi.");
+	}
 	const allowExec = Boolean(input.allowExec);
 	if (allowExec) {
 		assertLocalExecAllowed();
 		if (engineName !== "pi") {
 			throw new Error("--allow-exec is only supported with --engine pi.");
+		}
+		if (reviewModels.length > 1 && input.checkoutDir) {
+			throw new Error("Multi-model --allow-exec requires isolated temporary worktrees; omit --checkout or pass a single --model.");
 		}
 	}
 	if (input.deadline && engineName !== "pi") {
@@ -138,16 +260,84 @@ export async function review(input: ReviewInput): Promise<ReviewOutput> {
 		expectHead: input.expectHead,
 		deepen: input.target.deepen,
 	});
+	const extraWorkspaces: Workspace[] = [];
 	const engine: Engine =
 		engineName === "agy"
 			? await AgyEngine.create(input.repoPath, input.target.base, input.target.head)
 			: piEngine;
 
 	try {
-		return await reviewWith(input, workspace, engine, allowExec);
+		if (allowExec && reviewModels.length > 1) {
+			for (let i = 1; i < reviewModels.length; i++) {
+				extraWorkspaces.push(
+					await Workspace.create({
+						repoPath: input.repoPath,
+						base: input.target.base,
+						head: input.target.head,
+						expectHead: input.expectHead,
+					}),
+				);
+			}
+		}
+		return await reviewWith(input, workspace, engine, allowExec, [workspace, ...extraWorkspaces]);
 	} finally {
 		await engine.dispose();
-		await workspace.dispose();
+		await Promise.allSettled([workspace.dispose(), ...extraWorkspaces.map((w) => w.dispose())]);
+	}
+}
+
+export interface StageTimeoutResult<T> {
+	output: T | undefined;
+	stoppedEarly: boolean;
+	timedOut: boolean;
+	usage: StageUsage;
+	transcript: unknown[];
+}
+
+/** Bounds a stage with an optional fallback timeout, snapshotting transcripts and dropping late events once settled. */
+export async function runStageWithTimeout<T>(
+	spec: { name: string; model: { model: string } },
+	cutoffMs: number | undefined,
+	invoke: (onStageEvent: (e: StageEvent) => void) => Promise<StageTimeoutResult<T>>,
+	onEvent?: (e: StageEvent) => void,
+): Promise<StageTimeoutResult<T>> {
+	let latestTranscript: unknown[] = [];
+	let settled = false;
+	const onStageEvent = (e: StageEvent) => {
+		if (settled) return;
+		if (e.type === "message") latestTranscript = [...e.transcript];
+		onEvent?.(e);
+	};
+	if (cutoffMs === undefined) return invoke(onStageEvent);
+	const started = performance.now();
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	try {
+		return await Promise.race([
+			invoke(onStageEvent).then((run) => {
+				settled = true;
+				return run;
+			}),
+			new Promise<StageTimeoutResult<T>>((resolve) => {
+				timer = setTimeout(() => {
+					const usage = {
+						...emptyUsage(spec.name, spec.model.model),
+						seconds: Math.round((performance.now() - started) / 100) / 10,
+						error: "stage ended without a valid submit before the time limit",
+					};
+					onStageEvent({ type: "end", stage: spec.name, usage });
+					settled = true;
+					resolve({
+						output: undefined,
+						stoppedEarly: false,
+						timedOut: true,
+						usage,
+						transcript: [...latestTranscript],
+					});
+				}, cutoffMs);
+			}),
+		]);
+	} finally {
+		if (timer !== undefined) clearTimeout(timer);
 	}
 }
 
@@ -156,6 +346,7 @@ async function reviewWith(
 	workspace: Workspace,
 	engine: Engine,
 	allowExec: boolean,
+	stageWorkspaces?: readonly Workspace[],
 ): Promise<ReviewOutput> {
 	const { target, profile, models } = input;
 	const startedAt = new Date();
@@ -239,70 +430,149 @@ async function reviewWith(
 			? `Submit ${outputParts[0]} and ${outputParts[1]}.`
 			: `Submit ${outputParts.slice(0, -1).join(", ")}, and ${outputParts.at(-1)}.`;
 
-	let resetReadCache: (() => void) | undefined;
-	const tools = reviewTools(workspace, {
-		exclude,
-		allowExec,
-		skills: onDemandSkills,
-		trustSide,
-		registerReadCacheReset: (fn) => {
-			resetReadCache = fn;
-		},
-	});
+	const task = [
+		fill(prompt("solo.md"), { briefs, hygiene_section: hygieneSection }),
+		...(labelsSection ? [labelsSection] : []),
+		`## The author's description\n\n${untrusted}`,
+		change,
+	].join("\n\n");
+	const check = (s: SoloOutput, stoppedEarly: boolean) => {
+		const problems: string[] = [];
+		const problem = assessmentProblem(s, stoppedEarly);
+		if (problem) problems.push(problem);
+		if (hasHygiene && profile) {
+			const seen = (s.hygiene ?? []).map((i) => i.check);
+			const missing = profile.hygieneChecks.filter((c) => !seen.includes(c));
+			if (missing.length) problems.push(`missing hygiene checks: ${missing.join(", ")}`);
+		}
+		if (hasLabels && !stoppedEarly) {
+			const { invalid } = normalizeSelectedLabels(s.labels, labelSpecs);
+			if (invalid.length > 0) {
+				problems.push(
+					`unknown label(s): ${invalid.join(", ")}; choose only from: ${labelSpecs.map((l) => l.name).join(", ")}`,
+				);
+			}
+		}
+		return problems.length ? problems.join("; ") : undefined;
+	};
 
-	const run = await engine.runStage(
-		{
-			name: "review",
+	const reviewModels = reviewModelsFor(models);
+	const stageNames = reviewStageNames(reviewModels);
+	const stageInputs = reviewModels.map((model, i) => {
+		let resetReadCache: (() => void) | undefined;
+		const stageWorkspace = stageWorkspaces?.[i] ?? workspace;
+		const tools = reviewTools(stageWorkspace, {
+			exclude,
+			allowExec,
+			skills: onDemandSkills,
+			trustSide,
+			registerReadCacheReset: (fn) => {
+				resetReadCache = fn;
+			},
+		});
+		const spec = {
+			name: stageNames[i]!,
 			system,
-			task: [
-				fill(prompt("solo.md"), { briefs, hygiene_section: hygieneSection }),
-				...(labelsSection ? [labelsSection] : []),
-				`## The author's description\n\n${untrusted}`,
-				change,
-			].join("\n\n"),
+			task,
 			tools,
 			output: hasLabels ? SoloOutput : SoloOutputBase,
 			outputDescription,
-			check: (s: SoloOutput, stoppedEarly) => {
-				const problems: string[] = [];
-				const problem = assessmentProblem(s, stoppedEarly);
-				if (problem) problems.push(problem);
-				if (hasHygiene && profile) {
-					const seen = (s.hygiene ?? []).map((i) => i.check);
-					const missing = profile.hygieneChecks.filter((c) => !seen.includes(c));
-					if (missing.length) problems.push(`missing hygiene checks: ${missing.join(", ")}`);
-				}
-				if (hasLabels && !stoppedEarly) {
-					const { invalid } = normalizeSelectedLabels(s.labels, labelSpecs);
-					if (invalid.length > 0) {
-						problems.push(
-							`unknown label(s): ${invalid.join(", ")}; choose only from: ${labelSpecs.map((l) => l.name).join(", ")}`,
-						);
-					}
-				}
-				return problems.length ? problems.join("; ") : undefined;
-			},
-			model: modelFor(models, "review"),
+			check,
+			model,
 			deadline: input.deadline,
-		},
-		(e) => {
+		};
+		const forward = (e: StageEvent) => {
 			if (e.type === "model" && e.event.type === "compaction" && !e.event.error) resetReadCache?.();
 			input.onEvent?.(e);
-		},
+		};
+		return { spec, forward };
+	});
+
+	const cutoffMs =
+		input.deadline && stageInputs.length > 1
+			? Math.max(
+					250,
+					hardCutoffTime(input.deadline) -
+						Date.now() +
+						Math.min(5_000, Math.max(150, Math.floor((input.deadline.hard - hardCutoffTime(input.deadline)) / 2))),
+				)
+			: undefined;
+
+	const runs = await Promise.all(
+		stageInputs.map((item) =>
+			runStageWithTimeout(item.spec, cutoffMs, (onStageEvent) => engine.runStage(item.spec, onStageEvent), item.forward),
+		),
 	);
 
-	const usage: StageUsage[] = [run.usage];
-	const transcripts: Record<string, unknown[]> = { review: run.transcript };
-	const rawFindings = [...(run.output?.findings ?? [])];
-	rawFindings.sort(
-		(a, b) =>
-			Number(a.kind === "question") - Number(b.kind === "question") ||
-			SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity],
+	const usage: StageUsage[] = runs.map((r) => r.usage);
+	const transcripts: Record<string, unknown[]> = Object.fromEntries(
+		stageInputs.map((item, i) => [item.spec.name, runs[i]!.transcript]),
 	);
 
-	const selectedLabels = hasLabels
-		? normalizeSelectedLabels((run.output as SoloOutput | undefined)?.labels, labelSpecs).valid
-		: undefined;
+	const isMulti = runs.length > 1;
+	let findings: Finding[];
+	let reviews: ModelReview[] | undefined;
+	let mergeAssessment: MergeAssessment | undefined;
+	let hygiene: HygieneItem[];
+	let selectedLabels: string[] | undefined;
+	let stoppedEarly: boolean | undefined;
+	let timedOut: boolean;
+
+	if (!isMulti) {
+		const run = runs[0]!;
+		const rawFindings = sortRawFindings(run.output?.findings ?? []);
+		findings = rawFindings.map((f, i) => ({ id: `F${i + 1}`, ...f }));
+		mergeAssessment = run.output?.merge_assessment;
+		hygiene = run.output?.hygiene ?? [];
+		selectedLabels = hasLabels
+			? normalizeSelectedLabels((run.output as SoloOutput | undefined)?.labels, labelSpecs).valid
+			: undefined;
+		stoppedEarly = run.stoppedEarly || undefined;
+		timedOut = run.timedOut;
+	} else {
+		const perModelRaw = runs.map((r, i) => ({
+			stage: stageInputs[i]!.spec.name,
+			model: stageInputs[i]!.spec.model.model,
+			run: r,
+			sorted: sortRawFindings(r.output?.findings ?? []),
+		}));
+		const primaryEntries = perModelRaw[0]!.sorted.map((f) => ({ ...f, stageIdx: 0, model: perModelRaw[0]!.model }));
+		const secondaryEntries = sortRawFindings(
+			perModelRaw.slice(1).flatMap((entry, offset) =>
+				entry.sorted.map((f) => ({ ...f, stageIdx: offset + 1, model: entry.model })),
+			),
+		);
+		const flat = [...primaryEntries, ...secondaryEntries];
+		const assignedByStage = perModelRaw.map(() => [] as Finding[]);
+		findings = flat.map((item, globalIdx) => {
+			const { stageIdx, model, ...rest } = item;
+			const finding: Finding = { id: `F${globalIdx + 1}`, model, ...rest };
+			assignedByStage[stageIdx]!.push(finding);
+			return finding;
+		});
+		reviews = perModelRaw.map((entry, idx) => {
+			const modelLabels = hasLabels
+				? normalizeSelectedLabels((entry.run.output as SoloOutput | undefined)?.labels, labelSpecs).valid
+				: undefined;
+			return {
+				stage: entry.stage,
+				model: entry.model,
+				stopped_early: entry.run.stoppedEarly || undefined,
+				timed_out: entry.run.timedOut || undefined,
+				merge_assessment: entry.run.output?.merge_assessment,
+				findings: assignedByStage[idx]!,
+				hygiene: entry.run.output?.hygiene ?? [],
+				...(modelLabels !== undefined ? { labels: modelLabels } : {}),
+				error: entry.run.usage.error,
+			};
+		});
+		const primary = primaryModelReview(reviews);
+		selectedLabels = hasLabels ? (!primary.error || primary.merge_assessment ? (primary.labels ?? []) : []) : undefined;
+		mergeAssessment = aggregateMergeAssessments(reviews, target.files[0]!);
+		hygiene = aggregateHygiene(reviews);
+		stoppedEarly = runs.some((r) => r.stoppedEarly) || undefined;
+		timedOut = runs.every((r) => r.output === undefined) && runs.some((r) => r.timedOut);
+	}
 
 	const baseFingerprint = profile?.fingerprint ?? fingerprint([ENGINE_PROMPTS_DIR]);
 	const profileFingerprint = hasLabels
@@ -322,7 +592,7 @@ async function reviewWith(
 		discovered_skills: repoCtx.skills.map((s) => s.name),
 		started_at: startedAt.toISOString(),
 		finished_at: finishedAt.toISOString(),
-		stopped_early: run.stoppedEarly || undefined,
+		stopped_early: stoppedEarly,
 		target: {
 			kind: target.kind,
 			repo: target.repo,
@@ -335,10 +605,11 @@ async function reviewWith(
 			additions: target.additions,
 			deletions: target.deletions,
 		},
-		merge_assessment: run.output?.merge_assessment,
-		findings: rawFindings.map((f, i) => ({ id: `F${i + 1}`, ...f })),
-		hygiene: run.output?.hygiene ?? [],
+		merge_assessment: mergeAssessment,
+		findings,
+		hygiene,
 		...(selectedLabels !== undefined ? { labels: selectedLabels } : {}),
+		...(reviews ? { reviews } : {}),
 		usage,
 		totals: {
 			input_tokens: usage.reduce((s, u) => s + u.input_tokens, 0),
@@ -347,5 +618,5 @@ async function reviewWith(
 			seconds: Math.round((finishedAt.getTime() - startedAt.getTime()) / 100) / 10,
 		},
 	};
-	return { result, transcripts, diff, timedOut: run.timedOut };
+	return { result, transcripts, diff, timedOut };
 }

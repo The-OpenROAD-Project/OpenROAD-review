@@ -14,7 +14,7 @@ import { renderMarkdown } from "../src/cli/render.ts";
 import { emptyUsage, modelRuntime, runPiStage, setModelRuntime, trackServiceTier } from "../src/core/agent.ts";
 import { parseLabelSpecs } from "../src/core/labels.ts";
 import { loadProfile } from "../src/core/profile.ts";
-import { assessmentProblem, review } from "../src/core/review.ts";
+import { assessmentProblem, review, reviewStageNames } from "../src/core/review.ts";
 import { resolveTarget } from "../src/source/target.ts";
 import { FIXTURE_PROFILE, makeRepo } from "./helpers.ts";
 
@@ -376,4 +376,23 @@ test("assessment check rejects auto-merge with findings and human-review without
 		}),
 	).toBeUndefined();
 	expect(assessmentProblem({ merge_assessment: { ...base, verdict: "auto-merge" }, findings: [] })).toBeUndefined();
+});
+
+test("reviewStageNames produces clean unique stage names without collisions", () => {
+	expect(reviewStageNames([{ model: "google/gemini-4-neon", thinking: "high" }])).toEqual(["review"]);
+	expect(
+		reviewStageNames([
+			{ model: "google/gemini-4-neon", thinking: "high" },
+			{ model: "google/gemini-helium", thinking: "high" },
+			{ model: "google/gemini-4-hydrogen", thinking: "high" },
+			{ model: "google/gemini-4-neon", thinking: "low" },
+		]),
+	).toEqual(["review-neon", "review-helium", "review-hydrogen", "review-neon-2"]);
+	const collisionNames = reviewStageNames([
+		{ model: "x/foo", thinking: "high" },
+		{ model: "x/foo", thinking: "high" },
+		{ model: "x/foo-2", thinking: "high" },
+	]);
+	expect(new Set(collisionNames).size).toBe(3);
+	expect(collisionNames[0]).toBe("review-foo");
 });

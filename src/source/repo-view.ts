@@ -204,7 +204,7 @@ export class RepoView {
 		}
 		if (!this.deepen || this.historyDeepens >= MAX_HISTORY_DEEPENS) return "limit";
 		this.historyDeepens++;
-		const p = deepenShallowHistory(this.repoPath, this.deepen, 200);
+		const p = deepenShallowHistory(this.repoPath, this.deepen, 200, { timeoutMs: 120_000 });
 		this.activeDeepen = p;
 		try {
 			const res = await p;

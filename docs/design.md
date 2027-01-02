@@ -2,19 +2,25 @@
 
 ## Purpose
 
-OpenROAD-review is a generalized solo-agent AI code reviewer. It writes a draft by
-default and posts an inline `COMMENT` review to GitHub when `--post` is passed.
-The immediate adoption bar for automated PR reviews is beating Gemini Code
-Assist on recall and precision.
+OpenROAD-review is a generalized AI code reviewer that runs parallel solo-agent
+sessions on `pi` (`google/gemini-4-neon`, `google/gemini-helium`, and
+`google/gemini-4-hydrogen` by default). It writes a draft by default and posts
+an inline `COMMENT` review to GitHub for the primary model (`gemini-4-neon`)
+alongside collapsed-by-default comparison and secondary model reports when
+`--post` is passed. The immediate adoption bar for automated PR reviews is
+beating Gemini Code Assist on recall and precision.
 
-## Single solo agent instead of a multi-stage pipeline
+## Independent solo agents instead of a multi-stage pipeline
 
 Earlier versions ran a multi-stage Sashiko-style pipeline (plan → parallel
 specialist lanes → verifier → deep checks). Benchmarking (`docs/harness-decision.md`)
 showed that a single solo session matched pipeline recall (6/10) with higher
 provisional precision (90% vs 82%), ~7× lower cost ($2.88 vs $20.49/case), and
-~2.5× lower latency (6.5 vs 16.6 min/case). The architecture is therefore a
-single solo reviewer session.
+~2.5× lower latency (6.5 vs 16.6 min/case). The architecture therefore keeps
+every reviewer as an independent solo session rather than a cross-stage
+pipeline, running three solo `pi` models concurrently (`google/gemini-4-neon` as
+primary visible reviewer plus collapsed `google/gemini-helium` and
+`google/gemini-4-hydrogen` reports).
 
 ## Generalization: in-repo docs and skills first
 
@@ -59,10 +65,12 @@ caller's hard stop:
   low thinking. A model that answers the soft stop in prose gets that prompt at
   once. The rest of the time covers that turn, a few retries, a context
   compaction if the session needs one, and posting.
-- **Hard stop.** It stays with the caller, because a process that hangs cannot
-  stop itself. The CLI exits 124 when the deadline has already passed at
-  startup or when nothing was submitted by the time of the last call or in it,
-  like `timeout`, so the action reports every case as a timeout.
+- **Hard cutoff and caller kill.** Before the caller's external `timeout`
+  (`SIGTERM`, then `SIGKILL`), an in-process cutoff (`DeadlineGuard` up to `45s` before `hard`,
+  plus a multi-model stage timeout fallback) aborts unfinished turns so
+  completed sibling stages can persist and post their results. If all stages
+  end without submitting by the deadline, the CLI exits `124` so the action
+  reports the run as timed out.
 
 A submit made after the model was told to stop sets `stopped_early` in the
 result. Every rendering shows it, because an empty list from an unfinished review

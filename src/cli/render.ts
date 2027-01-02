@@ -1,10 +1,14 @@
 /** RunResult → review.md and concise terminal summary. */
 import {
+	effectivePrimaryAssessment,
 	type Finding,
 	formatMergeAssessment,
 	type HygieneItem,
 	type Location,
+	modelDisplayName,
+	primaryModelReview,
 	type RunResult,
+	shortModelId,
 	STOPPED_EARLY_NO_FINDINGS,
 	STOPPED_EARLY_NOTICE,
 } from "../core/schema.ts";
@@ -35,6 +39,10 @@ function fence(code: string, language: string): string {
 
 function areas(files: string[]): string[] {
 	return [...new Set(files.map((f) => f.split("/").slice(0, 2).join("/")))].sort();
+}
+
+function shortModel(model?: string): string {
+	return model ? shortModelId(model) : "";
 }
 
 function renderFinding(f: Finding): string {
@@ -71,11 +79,12 @@ export function renderMarkdown(r: RunResult): string {
 	const failed = r.usage.filter((u) => u.error);
 	const bugs = r.findings.filter((f) => f.kind === "bug");
 	const questions = r.findings.filter((f) => f.kind === "question");
+	const modelsList = r.usage.map((u) => shortModel(u.model)).filter(Boolean);
 
 	const metaLines = [
 		`- **Areas:** ${areas(t.files).join(", ") || "none"}`,
 		`- **Change:** ${t.files.length} files, +${t.additions} −${t.deletions}, \`${t.base.slice(0, 12)}..${t.head.slice(0, 12)}\`${t.url ? ` ([PR](${t.url}))` : ""}`,
-		`- **Run:** engine ${r.engine} (${r.tools_mode})${r.profile ? `, profile ${r.profile}` : ""}@${r.profile_fingerprint}, openroad-review ${r.tool_version}, ${r.totals.seconds}s, ${r.totals.input_tokens.toLocaleString("en")} in / ${r.totals.output_tokens.toLocaleString("en")} out tokens, $${r.totals.cost_usd.toFixed(2)}`,
+		`- **Run:** engine ${r.engine} (${r.tools_mode})${modelsList.length > 1 ? `, models ${modelsList.join(", ")}` : ""}${r.profile ? `, profile ${r.profile}` : ""}@${r.profile_fingerprint}, openroad-review ${r.tool_version}, ${r.totals.seconds}s, ${r.totals.input_tokens.toLocaleString("en")} in / ${r.totals.output_tokens.toLocaleString("en")} out tokens, $${r.totals.cost_usd.toFixed(2)}`,
 	];
 	if (r.discovered_docs.length) metaLines.push(`- **Repo docs:** ${r.discovered_docs.join(", ")}`);
 	if (r.discovered_skills.length) metaLines.push(`- **Repo skills:** ${r.discovered_skills.join(", ")}`);
@@ -96,25 +105,77 @@ export function renderMarkdown(r: RunResult): string {
 		);
 	}
 
-	if (r.stopped_early) out.push(`> **Stopped early:** ${STOPPED_EARLY_NOTICE}`, "");
+	const topStoppedEarly = r.reviews && r.reviews.length > 1 ? Boolean(primaryModelReview(r.reviews).stopped_early) : Boolean(r.stopped_early);
+	if (topStoppedEarly) out.push(`> **Stopped early:** ${STOPPED_EARLY_NOTICE}`, "");
 
-	out.push(
-		"## Merge assessment",
-		"",
-		formatMergeAssessment(r.merge_assessment, {
-			blobUrl: t.kind === "pr" && t.repo.includes("/") ? `https://github.com/${t.repo}/blob/${t.head}` : undefined,
-		}),
-		"",
-	);
-	const noFindings = r.stopped_early ? STOPPED_EARLY_NO_FINDINGS : "No correctness findings.";
-	out.push("## Findings", "");
-	if (bugs.length === 0 && questions.length === 0) out.push(noFindings, "");
-	for (const f of bugs) out.push(renderFinding(f));
-	if (questions.length) {
-		out.push("### Questions for the author", "");
-		for (const f of questions) out.push(renderFinding(f));
+	const blobUrl = t.kind === "pr" && t.repo.includes("/") ? `https://github.com/${t.repo}/blob/${t.head}` : undefined;
+	const noFindings = topStoppedEarly ? STOPPED_EARLY_NO_FINDINGS : "No correctness findings.";
+	if (r.reviews && r.reviews.length > 1) {
+		const primary = primaryModelReview(r.reviews);
+		const primaryCompleted = !primary.error || Boolean(primary.merge_assessment);
+		const others = r.reviews.slice(1);
+		const pBugs = primary.findings.filter((f) => f.kind === "bug");
+		const pQuestions = primary.findings.filter((f) => f.kind === "question");
+		const pFlagged = primary.hygiene.filter((h) => h.status === "flag");
+		const topAssessment = effectivePrimaryAssessment(primary, r.merge_assessment);
+
+		out.push("## Merge assessment", "", formatMergeAssessment(topAssessment, { blobUrl }), "");
+		out.push("## Findings", "");
+		if (!primaryCompleted) {
+			out.push(`Primary model (${modelDisplayName(primary.model)}) did not complete; see collapsed secondary reports below.`, "");
+		} else {
+			if (pBugs.length === 0 && pQuestions.length === 0) out.push(primary.stopped_early ? STOPPED_EARLY_NO_FINDINGS : "No correctness findings.", "");
+			for (const f of pBugs) out.push(renderFinding(f));
+			if (pQuestions.length) {
+				out.push("### Questions for the author", "");
+				for (const f of pQuestions) out.push(renderFinding(f));
+			}
+			if (pFlagged.length) out.push("## Hygiene flags", "", renderHygiene(pFlagged), "");
+		}
+
+		out.push("<details>", "<summary>Model comparison</summary>", "", "| Model | Verdict | Risk | Findings | Time | Cost |", "|---|---|---|---|---|---|");
+		for (const mr of r.reviews) {
+			const u = r.usage.find((x) => x.stage === mr.stage);
+			const mBugs = mr.findings.filter((f) => f.kind === "bug").length;
+			const mQuestions = mr.findings.filter((f) => f.kind === "question").length;
+			const fCell = mr.error && !mr.merge_assessment ? "failed" : `${mBugs} bug(s), ${mQuestions} question(s)`;
+			out.push(
+				`| ${modelDisplayName(mr.model)} | ${mr.merge_assessment?.verdict ?? "none"} | ${mr.merge_assessment?.risk ?? "none"} | ${fCell} | ${u ? `${u.seconds}s` : "—"} | ${u ? `$${u.cost_usd.toFixed(2)}` : "—"} |`,
+			);
+		}
+		out.push("", "</details>", "");
+		for (const mr of others) {
+			const mBugs = mr.findings.filter((f) => f.kind === "bug");
+			const mQuestions = mr.findings.filter((f) => f.kind === "question");
+			const mFlagged = mr.hygiene.filter((h) => h.status === "flag");
+			out.push(`<details>`, `<summary>${modelDisplayName(mr.model)} — ${mr.merge_assessment?.verdict ?? "incomplete"} (${mr.findings.length} finding(s))</summary>`, "");
+			if (mr.error && !mr.merge_assessment) {
+				out.push(`> **Failed:** ${mr.error}`, "");
+			} else {
+				if (mr.stopped_early) out.push(`> **Stopped early:** ${STOPPED_EARLY_NOTICE}`, "");
+				out.push(formatMergeAssessment(mr.merge_assessment, { blobUrl, model: shortModel(mr.model) }), "");
+				if (mBugs.length === 0 && mQuestions.length === 0) out.push(mr.stopped_early ? STOPPED_EARLY_NO_FINDINGS : "No correctness findings.", "");
+				for (const f of mBugs) out.push(renderFinding(f));
+				if (mQuestions.length) {
+					out.push("### Questions for the author", "");
+					for (const f of mQuestions) out.push(renderFinding(f));
+				}
+				if (mFlagged.length) out.push("### Hygiene flags", "", renderHygiene(mFlagged), "");
+				if (mr.labels?.length) out.push(`**Suggested labels:** ${mr.labels.join(", ")}`, "");
+			}
+			out.push("</details>", "");
+		}
+	} else {
+		out.push("## Merge assessment", "", formatMergeAssessment(r.merge_assessment, { blobUrl }), "");
+		out.push("## Findings", "");
+		if (bugs.length === 0 && questions.length === 0) out.push(noFindings, "");
+		for (const f of bugs) out.push(renderFinding(f));
+		if (questions.length) {
+			out.push("### Questions for the author", "");
+			for (const f of questions) out.push(renderFinding(f));
+		}
+		if (flagged.length) out.push("## Hygiene flags", "", renderHygiene(flagged), "");
 	}
-	if (flagged.length) out.push("## Hygiene flags", "", renderHygiene(flagged), "");
 
 	out.push("## Overall", "");
 	const verdict =
@@ -135,9 +196,18 @@ export function renderSummary(r: RunResult, reviewPath: string): string {
 		`Merge assessment: ${a ? `${a.verdict} (risk ${a.risk})` : "none (review incomplete)"}.`,
 		`${r.findings.filter((f) => f.kind === "bug").length} bug(s), ${r.findings.filter((f) => f.kind === "question").length} question(s), ${r.hygiene.filter((h) => h.status === "flag").length} hygiene flag(s). $${r.totals.cost_usd.toFixed(2)}, ${r.totals.seconds}s.`,
 	];
+	if (r.reviews && r.reviews.length > 1) {
+		for (const mr of r.reviews) {
+			const status = mr.error && !mr.merge_assessment ? `failed (${mr.error})` : `${mr.merge_assessment?.verdict ?? "none"}, ${mr.findings.length} finding(s)`;
+			lines.push(`  [${shortModel(mr.model)}] ${status}`);
+		}
+	}
 	if (r.labels?.length) lines.push(`Suggested labels: ${r.labels.join(", ")}.`);
 	if (r.stopped_early) lines.push(`Stopped early: ${STOPPED_EARLY_NOTICE}`);
-	for (const f of r.findings) lines.push(`  ${f.id} ${f.kind} [${f.severity}] ${where(f.locations[0]!)}: ${f.title}`);
+	for (const f of r.findings) {
+		const tag = f.model ? ` (${shortModel(f.model)})` : "";
+		lines.push(`  ${f.id}${tag} ${f.kind} [${f.severity}] ${where(f.locations[0]!)}: ${f.title}`);
+	}
 	lines.push("", `Draft: ${reviewPath}`);
 	return lines.join("\n");
 }

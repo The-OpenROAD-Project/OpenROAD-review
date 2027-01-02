@@ -154,15 +154,19 @@ export function formatCheckRunTitle(outcome: string, result?: RunResult): string
 	if (outcome !== "success" || !result) {
 		return "Review did not complete";
 	}
+	const hasErrors = result.usage.some((u) => u.error);
+	const prefix = hasErrors ? "Incomplete: " : "";
 	const bugs = result.findings.filter((f) => f.kind === "bug").length;
 	const questions = result.findings.filter((f) => f.kind === "question").length;
 	if (bugs === 0 && questions === 0) {
-		return result.stopped_early ? "Stopped early: no correctness findings so far" : "No correctness findings";
+		if (result.stopped_early && !hasErrors) return "Stopped early: no correctness findings so far";
+		return `${prefix}No correctness findings`;
 	}
 	const parts: string[] = [];
 	if (bugs > 0) parts.push(`${bugs} ${bugs === 1 ? "bug" : "bugs"}`);
 	if (questions > 0) parts.push(`${questions} ${questions === 1 ? "question" : "questions"}`);
-	return `${result.stopped_early ? "Stopped early: " : ""}${parts.join(", ")}`;
+	const state = hasErrors ? prefix : result.stopped_early ? "Stopped early: " : "";
+	return `${state}${parts.join(", ")}`;
 }
 
 export function formatCheckRunSummary(
@@ -181,7 +185,8 @@ export function formatCheckRunSummary(
 	const bugs = result.findings.filter((f) => f.kind === "bug").length;
 	const questions = result.findings.filter((f) => f.kind === "question").length;
 	const hygieneFlags = result.hygiene.filter((h) => h.status === "flag").length;
-	const model = result.usage[0]?.model;
+	const models = [...new Set(result.usage.map((u) => u.model).filter(Boolean))];
+	const errors = result.usage.filter((u) => u.error).map((u) => `- \`${u.stage}\`: ${redactCloudProject(u.error!)}`);
 
 	const lines: string[] = [
 		...(result.stopped_early ? [`**Review stopped early.** ${STOPPED_EARLY_NOTICE}`, ""] : []),
@@ -194,7 +199,8 @@ export function formatCheckRunSummary(
 		const heading = posted ? "Labels" : "Suggested labels";
 		lines.push(`- **${heading}:** ${labels.map((l) => `\`${l.replace(/`/g, "")}\``).join(", ")}`);
 	}
-	if (model) lines.push(`- **Model:** \`${model}\``);
+	if (models.length === 1) lines.push(`- **Model:** \`${models[0]}\``);
+	else if (models.length > 1) lines.push(`- **Models:** ${models.map((m) => `\`${m}\``).join(", ")}`);
 	lines.push(`- **Cost:** $${result.totals.cost_usd.toFixed(2)} (${Math.round(result.totals.seconds)}s)`);
 	if (posted?.url) {
 		const inlineSuffix =
@@ -203,6 +209,7 @@ export function formatCheckRunSummary(
 				: "";
 		lines.push(`- **Review:** [View posted review](${posted.url})${inlineSuffix}`);
 	}
+	if (errors.length > 0) lines.push("", "**Incomplete stages:**", ...errors);
 	return lines.join("\n");
 }
 
@@ -322,8 +329,8 @@ export async function runFinalize(opts: RunFinalizeOptions = {}): Promise<Finali
 		}
 	}
 
-	// A review that stopped early can miss what an earlier one found, so it replaces nothing.
-	if (status === "success" && !result?.stopped_early && post && prNumber !== undefined && repo) {
+	// A review that stopped early or had a failed stage can miss what an earlier one found, so it replaces nothing.
+	if (status === "success" && !result?.stopped_early && !result?.usage.some((u) => u.error) && post && prNumber !== undefined && repo) {
 		if (!posted) {
 			logger.warning("Skipping minimization of earlier reviews: posted.json not found for this run");
 		} else {

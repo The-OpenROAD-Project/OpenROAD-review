@@ -19,10 +19,10 @@ on:
         type: string
         default: ""
       model:
-        description: Model reference (provider/model-id)
+        description: Model reference(s) (provider/model-id, comma-separated for parallel review agents)
         required: false
         type: string
-        default: google/gemini-4-neon
+        default: google/gemini-4-neon,google/gemini-helium,google/gemini-4-hydrogen
       thinking:
         description: Thinking level (off, low, medium, high)
         required: false

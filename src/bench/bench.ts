@@ -8,13 +8,14 @@
  * The judge runs on pi with the judge model, so runs across engines (`pi`,
  * `agy`) or models are scored the same way.
  */
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { type Static, Type } from "typebox";
 import { Value } from "typebox/value";
 import { runStage } from "../core/agent.ts";
 import { ENGINE_PROMPTS_DIR, fingerprint, type Profile } from "../core/profile.ts";
-import { fill, type ModelConfig, modelFor, prompt, review } from "../core/review.ts";
+import { fill, type ModelConfig, modelFor, prompt, review, reviewModelsFor } from "../core/review.ts";
 import type { EngineName, Finding, RunResult } from "../core/schema.ts";
 import { detectRepoFromGit } from "../source/repo-context.ts";
 import { resolveTarget } from "../source/target.ts";
@@ -221,10 +222,12 @@ export function summarize(
 	const profileLabel = meta.profile
 		? `${meta.profile.name}@${meta.profile.fingerprint}`
 		: `in-repo@${fingerprint([ENGINE_PROMPTS_DIR])}`;
+	const reviewModels = meta.engine === "pi" ? reviewModelsFor(meta.models) : [modelFor(meta.models, "review")];
+	const modelLabel = reviewModels.map((m) => `${m.model} (${m.thinking})`).join(", ");
 	return [
 		`# Benchmark: ${profileLabel}, ${meta.engine} solo`,
 		"",
-		`- Started ${meta.startedAt}; model ${meta.models.default.model} (${meta.models.default.thinking})${Object.keys(meta.models.stages ?? {}).length ? ", with per-stage overrides" : ""}`,
+		`- Started ${meta.startedAt}; ${reviewModels.length > 1 ? "models" : "model"} ${modelLabel}${Object.keys(meta.models.stages ?? {}).length ? ", with per-stage overrides" : ""}`,
 		`- **Recall: ${hits}/${scored.length} (${pct(hits, scored.length)})**${results.length !== scored.length ? `, ${results.length - scored.length} case(s) errored and are not scored` : ""}`,
 		`- ${findings} findings in total (${(findings / Math.max(1, scored.length)).toFixed(1)} per case); label them in labels.csv for precision`,
 		`- Review cost $${cost.toFixed(2)} at list price ($${(cost / Math.max(1, results.length)).toFixed(2)} per case), plus $${sum((r) => r.judge_cost_usd).toFixed(2)} judging`,
@@ -268,14 +271,18 @@ export async function runBench(opts: {
 	const stamp = startedAt.replace(/[-:]/g, "").replace(/\..*$/, "");
 	const namePart = opts.profile?.name ?? "in-repo";
 	const fpPart = opts.profile?.fingerprint ?? fingerprint([ENGINE_PROMPTS_DIR]);
-	const prefix = `${namePart}-${fpPart}-${opts.engine}-solo-`;
+	const reviewModels = opts.engine === "pi" ? reviewModelsFor(opts.models) : [modelFor(opts.models, "review")];
+	const judgeModel = modelFor(opts.models, "judge");
+	const modelConfigSpec = `${reviewModels.map((m) => `${m.model}:${m.thinking}:${m.serviceTier ?? ""}`).join(",")}|judge:${judgeModel.model}:${judgeModel.thinking}:${judgeModel.serviceTier ?? ""}`;
+	const modelSig = createHash("sha256").update(modelConfigSpec).digest("hex").slice(0, 6);
+	const prefix = `${namePart}-${fpPart}-${opts.engine}-solo-${modelSig}-`;
 	let dir = join(opts.outRoot, `${prefix}${stamp}`);
 	let results: CaseResult[] = [];
 	if (opts.resumeDir) {
 		dir = opts.resumeDir;
 		const name = basename(dir.replace(/[\\/]+$/, ""));
 		if (!name.startsWith(prefix))
-			throw new Error(`cannot resume ${name}: it is not a ${prefix}* run (prompts, profile or engine differ)`);
+			throw new Error(`cannot resume ${name}: it is not a ${prefix}* run (prompts, profile, engine or models differ)`);
 		const wanted = new Set(cases.map((c) => c.id));
 		const previous = (JSON.parse(readFileSync(join(dir, "results.json"), "utf8")) as CaseResult[]).filter((r) => !r.error);
 		results = previous.filter((r) => wanted.has(r.id));
@@ -299,12 +306,13 @@ export async function runBench(opts: {
 		summarize(results, { profile: opts.profile, models: opts.models, startedAt, engine: opts.engine }),
 	);
 	const labels = [
-		"case,finding,kind,severity,title,file,line,judge_hit,label_real(yes/no),note",
-		...results.flatMap((r) =>
-			(r.run?.findings ?? []).map((f) =>
-				[r.id, f.id, f.kind, f.severity, csvCell(f.title), f.locations[0]!.file, f.locations[0]!.line, r.finding_id === f.id ? "hit" : "", "", ""].join(","),
-			),
-		),
+		"case,finding,model,kind,severity,title,file,line,judge_hit,label_real(yes/no),note",
+		...results.flatMap((r) => {
+			const fallbackModel = r.run?.usage.find((u) => u.model)?.model ?? "";
+			return (r.run?.findings ?? []).map((f) =>
+				[r.id, f.id, csvCell(f.model ?? fallbackModel), f.kind, f.severity, csvCell(f.title), f.locations[0]!.file, f.locations[0]!.line, r.finding_id === f.id ? "hit" : "", "", ""].join(","),
+			);
+		}),
 	];
 	if (!existsSync(join(dir, "labels.csv"))) writeFileSync(join(dir, "labels.csv"), `${labels.join("\n")}\n`);
 	return { dir, results };

@@ -111,10 +111,12 @@ export function tierNote(u: Pick<StageUsage, "service_tiers">): string {
 
 /** Markdown for `$GITHUB_STEP_SUMMARY`: one row per stage. */
 export function stepSummary(result: RunResult): string {
-	const rows = result.usage.map(
-		(u) =>
-			`| ${u.stage} | ${u.error ? "failed" : result.stopped_early ? "stopped early" : "ok"} | ${u.seconds}s | ${u.tool_calls} | ${u.input_tokens} / ${u.output_tokens} | $${u.cost_usd.toFixed(2)}${tierNote(u)} |`,
-	);
+	const reviewByStage = new Map((result.reviews ?? []).map((r) => [r.stage, r]));
+	const rows = result.usage.map((u) => {
+		const stageStopped = result.reviews ? reviewByStage.get(u.stage)?.stopped_early : result.stopped_early;
+		const status = u.error ? "failed" : stageStopped ? "stopped early" : "ok";
+		return `| ${u.stage} | ${status} | ${u.seconds}s | ${u.tool_calls} | ${u.input_tokens} / ${u.output_tokens} | $${u.cost_usd.toFixed(2)}${tierNote(u)} |`;
+	});
 	return [
 		"### OpenROAD Review",
 		"",
